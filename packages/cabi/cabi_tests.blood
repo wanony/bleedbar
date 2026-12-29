@@ -50,4 +50,16 @@ test "cabi normalize, evaluate, refresh delay, and prefs" {
     assert ptext.contains("Ag")
 
     assert c_next_refresh_delay("", 1798482152, 2u32, 120u64) == 60u64
+
+    let h_out: [u8; 4096] = [0u8; 4096]
+    let hist_init = r#"{"provider":"Ag","samples":[]}"#
+    let wk_snap = r#"{"provider":"Ag","fetched_at":1799900000,"status":"Fresh","windows":[{"kind":"Weekly","label":"weekly","duration_mins":10080,"remaining_bps":8000,"reset_epoch":1800000000}],"ordinary_usage_allowed":null,"limit_reached":false,"reason":""}"#
+    let nh = c_record_weekly_sample(hist_init, wk_snap, mut h_out)
+    assert nh > 0
+    assert bytes_to_str(h_out, nh.to_u64()).contains("8000")
+
+    let f_out: [u8; 4096] = [0u8; 4096]
+    let nf = c_evaluate_weekly_pace(hist_init, 1799900000, 1800000000, 8000u32, mut f_out)
+    assert nf > 0
+    assert bytes_to_str(f_out, nf.to_u64()).contains("Collecting")
 }

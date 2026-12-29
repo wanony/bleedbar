@@ -95,3 +95,44 @@ pub fn c_normalize_prefs(raw: [u8], mut out: [u8]) -> i64 {
     let prefs = bleedbar.core.normalize_preferences(raw)
     write_bytes_out(std.json.encode(prefs), mut out)
 }
+
+@export("bleedbar_record_weekly_sample")
+pub fn c_record_weekly_sample(history_json: [u8], snapshot_json: [u8], mut out: [u8]) -> i64 {
+    let payload = try {
+        let h_str = std.text.from_utf8_slice(history_json)?
+        let s_str = std.text.from_utf8_slice(snapshot_json)?
+        let hist = std.json.decode<bleedbar.core.ProviderHistory>(h_str)?
+        let snap = std.json.decode<bleedbar.core.ProviderSnapshot>(s_str)?
+        let updated = bleedbar.core.record_weekly_sample(hist, snap)
+        ok_envelope(std.json.encode(updated))
+    } catch {
+        std.Malformed { .. } => err_envelope("invalid_utf8"),
+        std.json.Bad { .. } => err_envelope("invalid_input"),
+    }
+    write_bytes_out(payload, mut out)
+}
+
+@export("bleedbar_evaluate_weekly_pace")
+pub fn c_evaluate_weekly_pace(
+    history_json: [u8],
+    now_epoch: i64,
+    current_reset_epoch: i64,
+    current_remaining_bps: u32,
+    mut out: [u8],
+) -> i64 {
+    let payload = try {
+        let h_str = std.text.from_utf8_slice(history_json)?
+        let hist = std.json.decode<bleedbar.core.ProviderHistory>(h_str)?
+        let forecast = bleedbar.core.evaluate_weekly_pace(
+            hist,
+            now_epoch,
+            current_reset_epoch,
+            current_remaining_bps,
+        )
+        ok_envelope(std.json.encode(forecast))
+    } catch {
+        std.Malformed { .. } => err_envelope("invalid_utf8"),
+        std.json.Bad { .. } => err_envelope("invalid_input"),
+    }
+    write_bytes_out(payload, mut out)
+}

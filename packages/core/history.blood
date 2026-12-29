@@ -1,0 +1,290 @@
+namespace bleedbar.core
+
+pub const WEEK_SECS: i64 = 604800
+pub const MAX_HISTORY_SAMPLES: u64 = 512
+pub const DEDUPE_UNCHANGED_SECS: i64 = 600
+pub const RESET_MATCH_TOLERANCE_SECS: i64 = 600
+pub const MIN_FORECAST_SAMPLES: u64 = 4
+pub const MIN_FORECAST_SPAN_SECS: i64 = 1800
+pub const MIN_FORECAST_DROP_BPS: u32 = 50
+pub const MAX_GAP_SECS: i64 = 21600
+
+@derive(Copy, Eq, std.Json)
+pub struct WeeklySample {
+    pub ts: i64,
+    pub remaining_bps: u32,
+    pub reset_epoch: i64,
+}
+
+@derive(Eq, std.Json)
+pub struct ProviderHistory {
+    pub provider: ProviderId,
+    pub samples: Vec<WeeklySample>,
+}
+
+@derive(Eq, std.Json)
+pub struct HistoryStoreData {
+    pub version: u32 = 1,
+    pub providers: Vec<ProviderHistory>,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ForecastKind {
+    Collecting,
+    NoDecline,
+    SafeUntilReset,
+    ProjectedHit,
+    Exhausted,
+}
+
+@derive(Eq, std.Json)
+pub struct WeeklyPaceForecast {
+    pub kind: ForecastKind,
+    pub week_start_epoch: i64,
+    pub reset_epoch: i64,
+    pub current_remaining_bps: u32,
+    pub burn_bps_per_hour: u32,
+    pub projected_hit_epoch: Option<i64>,
+    pub sample_count: u64,
+    pub elapsed_secs: i64,
+    pub points: Vec<WeeklySample>,
+}
+
+pub fn empty_history(provider: ProviderId) -> ProviderHistory {
+    ProviderHistory { provider, samples: [] }
+}
+
+priv fn abs_diff_i64(a: i64, b: i64) -> i64 {
+    if a >= b { a - b } else { b - a }
+}
+
+priv fn same_reset_cycle(a: i64, b: i64) -> bool {
+    abs_diff_i64(a, b) <= RESET_MATCH_TOLERANCE_SECS
+}
+
+priv fn find_weekly_window(snap: ProviderSnapshot) -> Option<QuotaWindow> {
+    for w in snap.windows {
+        if w.kind == .Weekly {
+            return .Some(w.clone())
+        }
+    }
+    .None
+}
+
+priv fn prune_samples(samples: Vec<WeeklySample>) -> Vec<WeeklySample> {
+    let n = samples.len()
+    if n <= MAX_HISTORY_SAMPLES {
+        return samples.clone()
+    }
+    let out: Vec<WeeklySample> = [samples[0]]
+    let keep_tail = MAX_HISTORY_SAMPLES - 1u64
+    let start = n - keep_tail
+    for i in start..n {
+        out.push(samples[i])
+    }
+    move out
+}
+
+/// Records one real normalized weekly observation into bounded, reset-segmented local history.
+/// Ignores stale/offline/unavailable snapshots, missing resets, and clock rollbacks.
+pub fn record_weekly_sample(history: ProviderHistory, snap: ProviderSnapshot) -> ProviderHistory {
+    if snap.status != .Fresh && snap.status != .Exhausted {
+        return history.clone()
+    }
+    if snap.fetched_at <= 0 {
+        return history.clone()
+    }
+    let weekly = match find_weekly_window(snap) {
+        .Some(w) => w,
+        .None => return history.clone(),
+    }
+    let reset_epoch = match weekly.reset_epoch {
+        .Some(r) if r > snap.fetched_at => r,
+        _ => return history.clone(),
+    }
+    let rem_bps = std.num.clamp(weekly.remaining_bps, 0u32, 10000u32)
+    let new_sample = WeeklySample {
+        ts: snap.fetched_at,
+        remaining_bps: rem_bps,
+        reset_epoch,
+    }
+
+    let kept: Vec<WeeklySample> = []
+    if !history.samples.is_empty() {
+        let last = history.samples[history.samples.len() - 1u64]
+        // Ignore clock rollback or out-of-order timestamps.
+        if snap.fetched_at < last.ts {
+            return history.clone()
+        }
+        if same_reset_cycle(last.reset_epoch, reset_epoch) {
+            if snap.fetched_at == last.ts && rem_bps == last.remaining_bps {
+                return history.clone()
+            }
+            if rem_bps == last.remaining_bps && (snap.fetched_at - last.ts) < DEDUPE_UNCHANGED_SECS {
+                return history.clone()
+            }
+            for s in history.samples {
+                if same_reset_cycle(s.reset_epoch, reset_epoch) {
+                    kept.push(s)
+                }
+            }
+        }
+    }
+
+    kept.push(new_sample)
+    let bounded = prune_samples(kept)
+    ProviderHistory {
+        provider: snap.provider,
+        samples: move bounded,
+    }
+}
+
+/// Evaluates observed weekly remaining quota vs time using a simple linear pace guide
+/// and optional recent-slope projection when sufficient contiguous history exists.
+/// Never treats reset increases or stale offline gaps as consumption.
+pub fn evaluate_weekly_pace(
+    history: ProviderHistory,
+    now_epoch: i64,
+    current_reset_epoch: i64,
+    current_remaining_bps: u32,
+) -> WeeklyPaceForecast {
+    let week_start = current_reset_epoch - WEEK_SECS
+    let cur_bps = std.num.clamp(current_remaining_bps, 0u32, 10000u32)
+
+    let cycle_points: Vec<WeeklySample> = []
+    for s in history.samples {
+        if same_reset_cycle(s.reset_epoch, current_reset_epoch) && s.ts <= now_epoch && s.ts >= week_start - 3600 {
+            cycle_points.push(s)
+        }
+    }
+
+    if cur_bps == 0u32 {
+        return WeeklyPaceForecast {
+            kind: .Exhausted,
+            week_start_epoch: week_start,
+            reset_epoch: current_reset_epoch,
+            current_remaining_bps: 0u32,
+            burn_bps_per_hour: 0u32,
+            projected_hit_epoch: .Some(now_epoch),
+            sample_count: cycle_points.len(),
+            elapsed_secs: if cycle_points.len() >= 2u64 {
+                cycle_points[cycle_points.len() - 1u64].ts - cycle_points[0].ts
+            } else {
+                0i64
+            },
+            points: move cycle_points,
+        }
+    }
+
+    // Build recent contiguous non-increasing segment after any gap > MAX_GAP_SECS or upward reset jump.
+    let seg_start: u64 = 0u64
+    let n = cycle_points.len()
+    if n >= 2u64 {
+        for i in 1u64..n {
+            let prev = cycle_points[i - 1u64]
+            let curr = cycle_points[i]
+            let gap = curr.ts - prev.ts
+            if gap > MAX_GAP_SECS || gap < 0 || curr.remaining_bps > prev.remaining_bps {
+                seg_start = i
+            }
+        }
+    }
+
+    let seg_count: u64 = if n > seg_start { n - seg_start } else { 0u64 }
+    let elapsed: i64 = if seg_count >= 2u64 {
+        cycle_points[n - 1u64].ts - cycle_points[seg_start].ts
+    } else {
+        0i64
+    }
+
+    if seg_count < MIN_FORECAST_SAMPLES || elapsed < MIN_FORECAST_SPAN_SECS {
+        return WeeklyPaceForecast {
+            kind: .Collecting,
+            week_start_epoch: week_start,
+            reset_epoch: current_reset_epoch,
+            current_remaining_bps: cur_bps,
+            burn_bps_per_hour: 0u32,
+            projected_hit_epoch: .None,
+            sample_count: seg_count,
+            elapsed_secs: elapsed,
+            points: move cycle_points,
+        }
+    }
+
+    let first = cycle_points[seg_start]
+    let last = cycle_points[n - 1u64]
+    if last.remaining_bps >= first.remaining_bps {
+        return WeeklyPaceForecast {
+            kind: .NoDecline,
+            week_start_epoch: week_start,
+            reset_epoch: current_reset_epoch,
+            current_remaining_bps: cur_bps,
+            burn_bps_per_hour: 0u32,
+            projected_hit_epoch: .None,
+            sample_count: seg_count,
+            elapsed_secs: elapsed,
+            points: move cycle_points,
+        }
+    }
+
+    let drop_bps = first.remaining_bps - last.remaining_bps
+    if drop_bps < MIN_FORECAST_DROP_BPS {
+        return WeeklyPaceForecast {
+            kind: .NoDecline,
+            week_start_epoch: week_start,
+            reset_epoch: current_reset_epoch,
+            current_remaining_bps: cur_bps,
+            burn_bps_per_hour: 0u32,
+            projected_hit_epoch: .None,
+            sample_count: seg_count,
+            elapsed_secs: elapsed,
+            points: move cycle_points,
+        }
+    }
+
+    let rate_bps_per_sec = drop_bps.to_f64() / elapsed.to_f64()
+    let burn_per_hour = round_f64_to_u32(rate_bps_per_sec * 3600.0, 10000u32)
+    let secs_to_zero = (cur_bps.to_f64() / rate_bps_per_sec).to_i64()
+    if secs_to_zero <= 0 {
+        return WeeklyPaceForecast {
+            kind: .ProjectedHit,
+            week_start_epoch: week_start,
+            reset_epoch: current_reset_epoch,
+            current_remaining_bps: cur_bps,
+            burn_bps_per_hour: burn_per_hour,
+            projected_hit_epoch: .Some(now_epoch),
+            sample_count: seg_count,
+            elapsed_secs: elapsed,
+            points: move cycle_points,
+        }
+    }
+
+    let remaining_until_reset = current_reset_epoch - now_epoch
+    if secs_to_zero >= remaining_until_reset {
+        return WeeklyPaceForecast {
+            kind: .SafeUntilReset,
+            week_start_epoch: week_start,
+            reset_epoch: current_reset_epoch,
+            current_remaining_bps: cur_bps,
+            burn_bps_per_hour: burn_per_hour,
+            projected_hit_epoch: .None,
+            sample_count: seg_count,
+            elapsed_secs: elapsed,
+            points: move cycle_points,
+        }
+    }
+
+    let raw_hit = now_epoch + secs_to_zero
+    let clamped_hit = std.num.clamp(raw_hit, now_epoch, current_reset_epoch)
+    WeeklyPaceForecast {
+        kind: .ProjectedHit,
+        week_start_epoch: week_start,
+        reset_epoch: current_reset_epoch,
+        current_remaining_bps: cur_bps,
+        burn_bps_per_hour: burn_per_hour,
+        projected_hit_epoch: .Some(clamped_hit),
+        sample_count: seg_count,
+        elapsed_secs: elapsed,
+        points: move cycle_points,
+    }
+}

@@ -22,6 +22,7 @@ pub fn default_preferences() -> Preferences {
         ],
         chibi_pack: .Standard,
         refresh_interval_secs: 120u64,
+        show_weekly_pace_chart: false,
     }
 }
 
@@ -91,6 +92,7 @@ pub fn normalize_preferences(raw: [u8]) -> Preferences {
                 refresh = std.num.clamp(rc.as_u64()?, 60u64, 600u64)
             }
         }
+        let show_chart = root.bool_or("show_weekly_pace_chart", false)?
         let providers: Vec<ProviderConfig> = []
         let had_codex = false
         let had_ag = false
@@ -149,6 +151,7 @@ pub fn normalize_preferences(raw: [u8]) -> Preferences {
                 ],
                 chibi_pack,
                 refresh_interval_secs: refresh,
+                show_weekly_pace_chart: show_chart,
             }
         }
         if !had_codex {
@@ -162,6 +165,7 @@ pub fn normalize_preferences(raw: [u8]) -> Preferences {
             providers: move providers,
             chibi_pack,
             refresh_interval_secs: refresh,
+            show_weekly_pace_chart: show_chart,
         }
     } catch {
         std.json.Bad { .. } => default_preferences(),
@@ -201,6 +205,7 @@ pub fn move_provider(prefs: Preferences, provider: ProviderId, delta: i32) -> Pr
         providers: move list,
         chibi_pack: prefs.chibi_pack,
         refresh_interval_secs: prefs.refresh_interval_secs,
+        show_weekly_pace_chart: prefs.show_weekly_pace_chart,
     }
 }
 
@@ -222,5 +227,6 @@ pub fn set_provider_enabled(prefs: Preferences, provider: ProviderId, enabled: b
         providers: move list,
         chibi_pack: prefs.chibi_pack,
         refresh_interval_secs: prefs.refresh_interval_secs,
+        show_weekly_pace_chart: prefs.show_weekly_pace_chart,
     }
 }

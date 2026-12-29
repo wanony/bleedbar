@@ -252,4 +252,97 @@ test "preferences normalize, reorder, remove/re-add, and strip unsupported provi
     assert fallback.providers.len() == 2
     assert fallback.providers[0].provider == .Codex
     assert fallback.providers[1].provider == .Ag
+    assert !fallback.show_weekly_pace_chart
+}
+
+priv fn make_weekly_snap(provider: ProviderId, fetched_at: i64, remaining_bps: u32, reset_epoch: i64, status: SnapshotStatus) -> ProviderSnapshot {
+    ProviderSnapshot {
+        provider,
+        fetched_at,
+        status,
+        windows: [QuotaWindow { kind: .Weekly, label: "weekly", duration_mins: 10080u32, remaining_bps, reset_epoch: .Some(reset_epoch) }],
+        ordinary_usage_allowed: .None,
+        limit_reached: remaining_bps == 0u32,
+        reason: "",
+    }
+}
+
+test "weekly history dedupe, reset segmentation, gaps, and pace forecast" {
+    let reset = 1800000000i64
+    let t0 = reset - 200000i64
+    let h = empty_history(.Ag)
+
+    // Too few samples -> Collecting.
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, t0, 8000u32, reset, .Fresh))
+    // Duplicate unchanged sample within 10m is ignored.
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, t0 + 120i64, 8000u32, reset, .Fresh))
+    assert h.samples.len() == 1
+    // Clock rollback ignored.
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, t0 - 10i64, 7900u32, reset, .Fresh))
+    assert h.samples.len() == 1
+    // Offline snapshot ignored.
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, t0 + 600i64, 7000u32, reset, .Offline))
+    assert h.samples.len() == 1
+
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, t0 + 900i64, 7500u32, reset, .Fresh))
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, t0 + 1800i64, 7000u32, reset, .Fresh))
+    let f_collect = evaluate_weekly_pace(h, t0 + 1800i64, reset, 7000u32)
+    assert f_collect.kind == .Collecting
+    assert f_collect.projected_hit_epoch.is_none()
+
+    // 4th sample at +2700s -> 1500 bps (15%) dropped in 2700s = 2000 bps/h (20%/h).
+    // 6500 bps left / (1500/2700) = 11700s -> hits before reset (200000 - 2700 = 197300s left).
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, t0 + 2700i64, 6500u32, reset, .Fresh))
+    let f_hit = evaluate_weekly_pace(h, t0 + 2700i64, reset, 6500u32)
+    assert f_hit.kind == .ProjectedHit
+    assert f_hit.burn_bps_per_hour == 2000u32
+    assert (f_hit.projected_hit_epoch ?? 0i64) == t0 + 2700i64 + 11700i64
+
+    // Slow burn -> SafeUntilReset.
+    let h_slow = empty_history(.Codex)
+    h_slow = record_weekly_sample(h_slow, make_weekly_snap(.Codex, t0, 9000u32, reset, .Fresh))
+    h_slow = record_weekly_sample(h_slow, make_weekly_snap(.Codex, t0 + 3600i64, 8950u32, reset, .Fresh))
+    h_slow = record_weekly_sample(h_slow, make_weekly_snap(.Codex, t0 + 7200i64, 8900u32, reset, .Fresh))
+    h_slow = record_weekly_sample(h_slow, make_weekly_snap(.Codex, t0 + 10800i64, 8850u32, reset, .Fresh))
+    let f_safe = evaluate_weekly_pace(h_slow, t0 + 10800i64, reset, 8850u32)
+    assert f_safe.kind == .SafeUntilReset
+    assert f_safe.projected_hit_epoch.is_none()
+
+    // Flat values -> NoDecline.
+    let h_flat = empty_history(.Codex)
+    h_flat = record_weekly_sample(h_flat, make_weekly_snap(.Codex, t0, 8000u32, reset, .Fresh))
+    h_flat = record_weekly_sample(h_flat, make_weekly_snap(.Codex, t0 + 900i64, 8000u32, reset, .Fresh))
+    h_flat = record_weekly_sample(h_flat, make_weekly_snap(.Codex, t0 + 1800i64, 8000u32, reset, .Fresh))
+    h_flat = record_weekly_sample(h_flat, make_weekly_snap(.Codex, t0 + 2700i64, 8000u32, reset, .Fresh))
+    let f_flat = evaluate_weekly_pace(h_flat, t0 + 2700i64, reset, 8000u32)
+    assert f_flat.kind == .NoDecline
+    assert f_flat.projected_hit_epoch.is_none()
+
+    // Gap > 6h segments slope so old burn doesn't distort forecast.
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, t0 + 30000i64, 6000u32, reset, .Fresh))
+    let f_gap = evaluate_weekly_pace(h, t0 + 30000i64, reset, 6000u32)
+    assert f_gap.kind == .Collecting
+    assert f_gap.sample_count == 1
+
+    // New reset cycle clears prior week cleanly.
+    let next_reset = reset + WEEK_SECS
+    h = record_weekly_sample(h, make_weekly_snap(.Ag, reset + 60i64, 10000u32, next_reset, .Fresh))
+    assert h.samples.len() == 1
+    assert h.samples[0].reset_epoch == next_reset
+
+    // Exhausted weekly remaining reports Exhausted.
+    let f_ex = evaluate_weekly_pace(h, reset + 120i64, next_reset, 0u32)
+    assert f_ex.kind == .Exhausted
+}
+
+test "weekly history caps bounded sample count" {
+    let reset = 1800000000i64
+    let t0 = reset - 500000i64
+    let h = empty_history(.Ag)
+    for i in 0..530 {
+        let rem = 10000u32 - std.num.min(i.to_u32() * 10u32, 9999u32)
+        h = record_weekly_sample(h, make_weekly_snap(.Ag, t0 + i.to_i64() * 600i64, rem, reset, .Fresh))
+    }
+    assert h.samples.len() == MAX_HISTORY_SAMPLES
+    assert h.samples[0].ts == t0
 }

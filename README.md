@@ -1,11 +1,12 @@
 # BleedBar
 
-**Experimental `v0.1.0`** — a tiny, fast, native macOS menu bar quota monitor for **Codex** and **Antigravity (AG)** only.
+**Experimental `v0.1.1`** — a tiny, fast, native macOS menu bar quota monitor for **Codex** and **Antigravity (AG)** only.
 
 - No Electron, no WebView, no background helper daemons, no telemetry, no credential extraction.
 - Strictly **Codex** and **Antigravity Gemini** (`3p-*` buckets are ignored; no Claude/Anthropic support).
 - Default compact menu bar: provider icon + lowest remaining window + live UTC reset countdown, side by side.
 - Click a provider to inspect exact short/weekly windows and local reset times, reorder or remove/re-add providers, switch `Compact` / `Both` / `Custom` fields, choose local custom avatars or optional local T3 chibi sprites, and adjust refresh interval (`1m` / `2m` / `5m`).
+- **Opt-in weekly pace chart** (off by default; enable in Settings): records bounded local weekly remaining snapshots (`~/Library/Application Support/BleedBar/history.json`, capped at 512 samples/provider, segmented by reset timestamp, zero account identity or telemetry). Draws observed points with a linear even-pace guide and only shows a dashed exhaustion projection when at least **4 contiguous samples** span **≥30 minutes** (after any >6h gap or reset) with **≥0.5%** observed decline. Otherwise shows *"Collecting usage history"* or *"No measurable weekly burn."* Projections are rough estimates at recent pace — not task-level or token-causal forecasts.
 
 ## Install (Homebrew)
 
@@ -15,7 +16,7 @@ Apple Silicon (`arm64`), macOS 15+ (Sequoia):
 brew install --cask wanony/tap/bleedbar
 ```
 
-> **Gatekeeper note:** `v0.1.0` releases are **ad-hoc signed** (not Apple-notarized). If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway**, or build locally from source below. Do not disable Gatekeeper globally.
+> **Gatekeeper note:** `v0.1.1` releases are **ad-hoc signed** (not Apple-notarized). If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway**, or build locally from source below. Do not disable Gatekeeper globally.
 
 ## Requirements
 
@@ -46,7 +47,7 @@ BleedBar is an **unofficial** personal utility not affiliated with or endorsed b
 
 Measured locally on the same Mac. `BleedBar.app` measurements are from the final `v0.1.0` release build (`880 KB`). `CodexBar.app` numbers are from an earlier idle observation on the same machine (`CodexBar.app` was no longer running during the final BleedBar re-run).
 
-| Metric | BleedBar `v0.1.0` | CodexBar (`/Applications`) |
+| Metric | BleedBar (`v0.1.0` baseline) | CodexBar (`/Applications`) |
 |---|---:|---:|
 | App bundle disk size | **880 KB** | 205 MB (210,348 KB) |
 | Cold launch to menu bar ready (median of 3) | **92.8 ms** (88.6–111.9 ms) | not measured |
@@ -75,7 +76,7 @@ blood check && blood test && blood lint
 To package a release archive with `codesign`, `otool -L`, and binary-string privacy checks:
 
 ```sh
-./scripts/package_release.sh 0.1.0
+./scripts/package_release.sh 0.1.1
 ```
 
 ## Privacy

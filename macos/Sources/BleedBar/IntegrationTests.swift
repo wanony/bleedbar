@@ -70,7 +70,8 @@ enum IntegrationTests {
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("bleedbar-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmpDir) }
         let store = PreferencesStore(fileURL: tmpDir.appendingPathComponent("preferences.json"))
-        let controller = QuotaController(store: store)
+        let histStore = WeeklyHistoryStore(fileURL: tmpDir.appendingPathComponent("history.json"))
+        let controller = QuotaController(store: store, historyStore: histStore)
         expect(controller.preferences.providers.map { $0.provider } == [.codex, .ag], "default order codex then ag", failures: &failures)
 
         controller.moveProvider(.ag, delta: -1)
@@ -168,6 +169,32 @@ enum IntegrationTests {
         expect(vc.preferredContentSize.height > 100, "detail popover sized", failures: &failures)
         vc.show(provider: .ag, settings: true)
         expect(vc.preferredContentSize.height > 180, "settings popover sized", failures: &failures)
+
+        // 10. Weekly history persistence, forecast states, and WeeklyPaceChartView rendering
+        let reset: Int64 = 1800000000
+        let t0 = reset - 200000
+        let mkSnap: (Int64, UInt32) -> ProviderSnapshot = { ts, bps in
+            ProviderSnapshot(
+                provider: .ag, fetched_at: ts, status: .fresh,
+                windows: [QuotaWindow(kind: .weekly, label: "weekly", duration_mins: 10080, remaining_bps: bps, reset_epoch: reset)],
+                ordinary_usage_allowed: nil, limit_reached: false, reason: ""
+            )
+        }
+        histStore.record(snapshot: mkSnap(t0, 8000))
+        histStore.record(snapshot: mkSnap(t0 + 900, 7500))
+        histStore.record(snapshot: mkSnap(t0 + 1800, 7000))
+        let fCollecting = bridge.evaluateWeeklyPace(history: histStore.history(for: .ag), now: t0 + 1800, currentResetEpoch: reset, currentRemainingBps: 7000)
+        expect(fCollecting?.kind == .collecting, "3 samples stays Collecting", failures: &failures)
+        histStore.record(snapshot: mkSnap(t0 + 2700, 6500))
+        let reloadedHist = WeeklyHistoryStore(fileURL: tmpDir.appendingPathComponent("history.json")).history(for: .ag)
+        expect(reloadedHist.samples.count == 4, "history persisted 4 samples", failures: &failures)
+        let fHit = bridge.evaluateWeeklyPace(history: reloadedHist, now: t0 + 2700, currentResetEpoch: reset, currentRemainingBps: 6500)
+        expect(fHit?.kind == .projectedHit && fHit?.projected_hit_epoch == t0 + 14400, "4 samples projects hit", failures: &failures)
+        if let f = fHit {
+            let chart = WeeklyPaceChartView(forecast: f, nowEpoch: t0 + 2700)
+            chart.frame = NSRect(x: 0, y: 0, width: 308, height: 88)
+            chart.displayIfNeeded()
+        }
 
         let cxInstalled = IconAssets.shared.hasInstalledAppIcon(for: .codex)
         let agInstalled = IconAssets.shared.hasInstalledAppIcon(for: .ag)

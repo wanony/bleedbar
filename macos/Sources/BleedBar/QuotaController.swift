@@ -3,6 +3,7 @@ import Foundation
 
 final class QuotaController {
     let store: PreferencesStore
+    let historyStore: WeeklyHistoryStore
     private(set) var preferences: Preferences
     private(set) var snapshots: [ProviderId: ProviderSnapshot] = [:]
     private(set) var evaluated: [ProviderId: EvaluatedDisplay] = [:]
@@ -21,11 +22,31 @@ final class QuotaController {
 
     private let workerQueue = DispatchQueue(label: "com.wanony.bleedbar.fetcher", qos: .utility, attributes: .concurrent)
 
-    init(store: PreferencesStore = PreferencesStore(), onFirstLiveRender: (() -> Void)? = nil) {
+    init(
+        store: PreferencesStore = PreferencesStore(),
+        historyStore: WeeklyHistoryStore = WeeklyHistoryStore(),
+        onFirstLiveRender: (() -> Void)? = nil
+    ) {
         self.store = store
+        self.historyStore = historyStore
         self.preferences = store.load()
         self.firstLiveRenderCallback = onFirstLiveRender
         recomputeAll(now: currentEpoch())
+    }
+
+    func weeklyForecast(for provider: ProviderId, now: Int64? = nil) -> WeeklyPaceForecast? {
+        guard let snap = snapshots[provider],
+              let weekly = snap.windows.first(where: { $0.kind == .weekly }),
+              let reset = weekly.reset_epoch
+        else {
+            return nil
+        }
+        return BloodBridge.shared.evaluateWeeklyPace(
+            history: historyStore.history(for: provider),
+            now: now ?? currentEpoch(),
+            currentResetEpoch: reset,
+            currentRemainingBps: weekly.remaining_bps
+        )
     }
 
     deinit {
@@ -140,6 +161,7 @@ final class QuotaController {
                 if result.snapshot.status == .fresh || result.snapshot.status == .exhausted || result.snapshot.status == .resetPending {
                     self.snapshots[provider] = result.snapshot
                     self.consecutiveFailures[provider] = 0
+                    self.historyStore.record(snapshot: result.snapshot)
                 } else {
                     let prevFails = self.consecutiveFailures[provider] ?? 0
                     self.consecutiveFailures[provider] = prevFails + 1

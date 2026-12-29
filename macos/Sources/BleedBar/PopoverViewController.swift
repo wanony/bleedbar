@@ -227,6 +227,11 @@ final class PopoverViewController: NSViewController {
             for w in disp.windows {
                 rootStack.addArrangedSubview(makeWindowCard(window: w, isExhausted: disp.is_exhausted && !disp.is_stale))
             }
+
+            if controller.preferences.show_weekly_pace_chart,
+               let forecast = controller.weeklyForecast(for: selectedProvider) {
+                rootStack.addArrangedSubview(makePaceChartSection(forecast: forecast))
+            }
         }
 
         rootStack.addArrangedSubview(makeSeparator())
@@ -421,6 +426,16 @@ final class PopoverViewController: NSViewController {
         intSeg.selectedSegment = intervals.firstIndex(of: controller.preferences.refresh_interval_secs) ?? 1
         refreshRow.addArrangedSubview(intSeg)
         rootStack.addArrangedSubview(refreshRow)
+
+        let chartToggle = NSButton(
+            checkboxWithTitle: "Show weekly pace chart in popover",
+            target: self,
+            action: #selector(handleToggleWeeklyPaceChart(_:))
+        )
+        chartToggle.controlSize = .small
+        chartToggle.font = NSFont.systemFont(ofSize: 11)
+        chartToggle.state = controller.preferences.show_weekly_pace_chart ? .on : .off
+        rootStack.addArrangedSubview(chartToggle)
 
         rootStack.addArrangedSubview(makeSeparator())
 
@@ -686,6 +701,51 @@ final class PopoverViewController: NSViewController {
         var next = controller.preferences
         next.refresh_interval_secs = intervals[sender.selectedSegment]
         controller.updatePreferences(next)
+    }
+
+    @objc private func handleToggleWeeklyPaceChart(_ sender: NSButton) {
+        var next = controller.preferences
+        next.show_weekly_pace_chart = sender.state == .on
+        controller.updatePreferences(next)
+    }
+
+    private func makePaceChartSection(forecast: WeeklyPaceForecast) -> NSView {
+        let wrap = NSStackView()
+        wrap.orientation = .vertical
+        wrap.alignment = .width
+        wrap.spacing = 4
+
+        let header = NSTextField(labelWithString: "Weekly Pace (local history)")
+        header.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        header.textColor = .secondaryLabelColor
+        wrap.addArrangedSubview(header)
+
+        let now = Int64(Date().timeIntervalSince1970)
+        wrap.addArrangedSubview(WeeklyPaceChartView(forecast: forecast, nowEpoch: now))
+
+        let ratePct = Double(forecast.burn_bps_per_hour) / 100.0
+        let captionText: String
+        switch forecast.kind {
+        case .collecting:
+            captionText = "Collecting usage history (\(forecast.sample_count)/4 samples, need ≥30m span)."
+        case .noDecline:
+            captionText = "No measurable weekly burn in recent samples."
+        case .safeUntilReset:
+            captionText = String(format: "On pace through reset (~%.1f%%/h recent rate).", ratePct)
+        case .projectedHit:
+            if let hit = forecast.projected_hit_epoch {
+                captionText = String(format: "Est. hit %@ at recent rate (~%.1f%%/h) — estimate only, not task-level.", formatLocalReset(epoch: hit), ratePct)
+            } else {
+                captionText = "Projected exhaustion before reset — estimate only."
+            }
+        case .exhausted:
+            captionText = "Weekly limit exhausted."
+        }
+        let caption = NSTextField(wrappingLabelWithString: captionText)
+        caption.font = NSFont.systemFont(ofSize: 10)
+        caption.textColor = forecast.kind == .projectedHit ? .systemOrange : .tertiaryLabelColor
+        wrap.addArrangedSubview(caption)
+        return wrap
     }
 
     // MARK: - Helpers

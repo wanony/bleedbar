@@ -97,6 +97,7 @@ pub struct Preferences {
     pub providers: Vec<ProviderConfig>,
     pub chibi_pack: ChibiPack = .Standard,
     pub refresh_interval_secs: u64 = 120,
+    pub show_weekly_pace_chart: bool = false,
 }
 
 @derive(Eq, std.Json)

@@ -134,6 +134,7 @@ struct Preferences: Codable, Equatable {
     var providers: [ProviderConfig]
     var chibi_pack: ChibiPack
     var refresh_interval_secs: UInt64
+    var show_weekly_pace_chart: Bool
 
     static func defaults() -> Preferences {
         Preferences(
@@ -143,9 +144,50 @@ struct Preferences: Codable, Equatable {
                 .defaultConfig(.ag, enabled: true),
             ],
             chibi_pack: .standard,
-            refresh_interval_secs: 120
+            refresh_interval_secs: 120,
+            show_weekly_pace_chart: false
         )
     }
+}
+
+struct WeeklySample: Codable, Equatable {
+    let ts: Int64
+    let remaining_bps: UInt32
+    let reset_epoch: Int64
+}
+
+struct ProviderHistory: Codable, Equatable {
+    let provider: ProviderId
+    let samples: [WeeklySample]
+
+    static func empty(_ provider: ProviderId) -> ProviderHistory {
+        ProviderHistory(provider: provider, samples: [])
+    }
+}
+
+struct HistoryStoreData: Codable, Equatable {
+    var version: UInt32 = 1
+    var providers: [ProviderHistory]
+}
+
+enum ForecastKind: String, Codable, Equatable {
+    case collecting = "Collecting"
+    case noDecline = "NoDecline"
+    case safeUntilReset = "SafeUntilReset"
+    case projectedHit = "ProjectedHit"
+    case exhausted = "Exhausted"
+}
+
+struct WeeklyPaceForecast: Codable, Equatable {
+    let kind: ForecastKind
+    let week_start_epoch: Int64
+    let reset_epoch: Int64
+    let current_remaining_bps: UInt32
+    let burn_bps_per_hour: UInt32
+    let projected_hit_epoch: Int64?
+    let sample_count: UInt64
+    let elapsed_secs: Int64
+    let points: [WeeklySample]
 }
 
 struct EvaluatedWindow: Codable, Equatable {
@@ -289,6 +331,55 @@ final class BloodBridge {
             return .defaults()
         }
         return prefs
+    }
+
+    func recordWeeklySample(history: ProviderHistory, snapshot: ProviderSnapshot) -> ProviderHistory {
+        guard let hData = try? encoder.encode(history),
+              let sData = try? encoder.encode(snapshot)
+        else {
+            return history
+        }
+        let result: Result<Data, BloodBridgeError> = callGrowingBuffer(initialCapacity: 32 * 1024) { outPtr, outLen in
+            hData.withUnsafeBytes { hBuf in
+                sData.withUnsafeBytes { sBuf in
+                    bleedbar_record_weekly_sample(
+                        hBuf.bindMemory(to: UInt8.self).baseAddress, hBuf.count,
+                        sBuf.bindMemory(to: UInt8.self).baseAddress, sBuf.count,
+                        outPtr, outLen
+                    )
+                }
+            }
+        }
+        switch decodeEnvelope(result) as Result<ProviderHistory, BloodBridgeError> {
+        case .success(let updated):
+            return updated
+        case .failure:
+            return history
+        }
+    }
+
+    func evaluateWeeklyPace(
+        history: ProviderHistory,
+        now: Int64,
+        currentResetEpoch: Int64,
+        currentRemainingBps: UInt32
+    ) -> WeeklyPaceForecast? {
+        guard let hData = try? encoder.encode(history) else { return nil }
+        let result: Result<Data, BloodBridgeError> = callGrowingBuffer(initialCapacity: 32 * 1024) { outPtr, outLen in
+            hData.withUnsafeBytes { hBuf in
+                bleedbar_evaluate_weekly_pace(
+                    hBuf.bindMemory(to: UInt8.self).baseAddress, hBuf.count,
+                    now, currentResetEpoch, currentRemainingBps,
+                    outPtr, outLen
+                )
+            }
+        }
+        switch decodeEnvelope(result) as Result<WeeklyPaceForecast, BloodBridgeError> {
+        case .success(let forecast):
+            return forecast
+        case .failure:
+            return nil
+        }
     }
 
     private func decodeEnvelope<T: Decodable>(_ rawResult: Result<Data, BloodBridgeError>) -> Result<T, BloodBridgeError> {
