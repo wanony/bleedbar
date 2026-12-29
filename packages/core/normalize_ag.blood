@@ -84,10 +84,13 @@ priv fn sort_windows_by_order(mut windows: Vec<QuotaWindow>) {
             if swap {
                 let tmp = windows[i].clone()
                 let other = windows[j].clone()
-                try {
+                let _ = try {
                     let _ = std.Vec.replace(mut windows, i, move other)?
                     let _ = std.Vec.replace(mut windows, j, move tmp)?
-                } catch { _ => {} }
+                    true
+                } catch {
+                    std.NotFound { .. } => false,
+                }
             }
         }
     }

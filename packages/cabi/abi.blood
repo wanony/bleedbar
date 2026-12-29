@@ -58,7 +58,8 @@ pub fn c_evaluate_display(
         let eval = bleedbar.core.evaluate_display(snap, cfg, now_epoch, stale_after_secs)
         ok_envelope(std.json.encode(eval))
     } catch {
-        _ => err_envelope("invalid_input"),
+        std.Malformed { .. } => err_envelope("invalid_utf8"),
+        std.json.Bad { .. } => err_envelope("invalid_input"),
     }
     write_bytes_out(payload, mut out)
 }
@@ -83,7 +84,7 @@ pub fn c_next_refresh_delay(
             let s = std.text.from_utf8_slice(snapshot_json)?
             .Some(std.json.decode<bleedbar.core.ProviderSnapshot>(s)?)
         } catch {
-            _ => .None,
+            std.Malformed { .. } | std.json.Bad { .. } => .None,
         }
     }
     bleedbar.core.next_refresh_delay_secs(snap_opt, now_epoch, consecutive_failures, base_interval_secs)

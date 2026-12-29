@@ -155,35 +155,35 @@ test "policy display modes, staleness, reset boundaries, and offline states" {
     let cfg = default_provider_config(.Ag, true)
 
     // Compact picks lowest remaining (5h at 25%).
-    let d1 = evaluate_display(snap.clone(), cfg, TEST_NOW, DEFAULT_STALE_AFTER_SECS)
+    let d1 = evaluate_display(snap, cfg, TEST_NOW, DEFAULT_STALE_AFTER_SECS)
     assert d1.status == .Fresh
     assert !d1.is_stale
     assert d1.menu_text == "25% 3h16m"
 
     // Exact staleness boundary: 300s is still fresh, 301s is stale.
-    let d_edge = evaluate_display(snap.clone(), cfg, TEST_NOW + 300, DEFAULT_STALE_AFTER_SECS)
+    let d_edge = evaluate_display(snap, cfg, TEST_NOW + 300, DEFAULT_STALE_AFTER_SECS)
     assert !d_edge.is_stale
-    let d_stale = evaluate_display(snap.clone(), cfg, TEST_NOW + 301, DEFAULT_STALE_AFTER_SECS)
+    let d_stale = evaluate_display(snap, cfg, TEST_NOW + 301, DEFAULT_STALE_AFTER_SECS)
     assert d_stale.is_stale
     assert d_stale.needs_refresh
     assert d_stale.menu_text.starts_with("~")
 
     // Clock rollback marks stale.
-    let d_back = evaluate_display(snap.clone(), cfg, TEST_NOW - 10, DEFAULT_STALE_AFTER_SECS)
+    let d_back = evaluate_display(snap, cfg, TEST_NOW - 10, DEFAULT_STALE_AFTER_SECS)
     assert d_back.is_stale
     assert d_back.needs_refresh
 
     // Reset boundary transition: 1s before reset is subminute, at reset is ResetPending.
-    let d_sub = evaluate_display(snap.clone(), cfg, 1798493969, 99999)
+    let d_sub = evaluate_display(snap, cfg, 1798493969, 99999)
     assert d_sub.has_subminute_countdown
     assert d_sub.status == .Fresh
-    let d_due = evaluate_display(snap.clone(), cfg, 1798493970, 99999)
+    let d_due = evaluate_display(snap, cfg, 1798493970, 99999)
     assert d_due.status == .ResetPending
     assert d_due.needs_refresh
 
     // BothWindows mode.
     let both_cfg = ProviderConfig { display_mode: .BothWindows, ..cfg }
-    let d_both = evaluate_display(snap.clone(), both_cfg, TEST_NOW, DEFAULT_STALE_AFTER_SECS)
+    let d_both = evaluate_display(snap, both_cfg, TEST_NOW, DEFAULT_STALE_AFTER_SECS)
     assert d_both.menu_text == "5h 25% · 7d 63%"
 
     // Custom mode: weekly only with percent only.
@@ -195,7 +195,7 @@ test "policy display modes, staleness, reset boundaries, and offline states" {
         show_countdown: false,
         ..cfg
     }
-    let d_cust = evaluate_display(snap.clone(), custom_cfg, TEST_NOW, DEFAULT_STALE_AFTER_SECS)
+    let d_cust = evaluate_display(snap, custom_cfg, TEST_NOW, DEFAULT_STALE_AFTER_SECS)
     assert d_cust.menu_text == "7d 63%"
 
     // Offline / AuthRequired never guess 0% or 100%.
@@ -221,7 +221,7 @@ test "refresh backoff and reset alignment" {
     // 40s before 5h reset -> refresh at 43s instead of waiting 120s.
     assert next_refresh_delay_secs(.Some(snap.clone()), 1798493930, 0u32, 120u64) == 43u64
     // Already past reset -> 15s grace retry, never every second.
-    assert next_refresh_delay_secs(.Some(snap.clone()), 1798493970, 0u32, 120u64) == 15u64
+    assert next_refresh_delay_secs(.Some(snap), 1798493970, 0u32, 120u64) == 15u64
 }
 
 test "preferences normalize, reorder, remove/re-add, and strip unsupported providers" {

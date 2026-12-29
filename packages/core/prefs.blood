@@ -163,7 +163,7 @@ pub fn normalize_preferences(raw: [u8]) -> Preferences {
             refresh_interval_secs: refresh,
         }
     } catch {
-        _ => default_preferences(),
+        std.json.Bad { .. } => default_preferences(),
     }
 }
 
@@ -188,10 +188,13 @@ pub fn move_provider(prefs: Preferences, provider: ProviderId, delta: i32) -> Pr
     let target = target_i64.to_u64()
     let a = list[idx]
     let b = list[target]
-    try {
+    let _ = try {
         let _ = std.Vec.replace(mut list, idx, b)?
         let _ = std.Vec.replace(mut list, target, a)?
-    } catch { _ => {} }
+        true
+    } catch {
+        std.NotFound { .. } => false,
+    }
     Preferences {
         version: prefs.version,
         providers: move list,
@@ -205,9 +208,12 @@ pub fn set_provider_enabled(prefs: Preferences, provider: ProviderId, enabled: b
     for i in 0..list.len() {
         if list[i].provider == provider {
             let updated = ProviderConfig { enabled, ..list[i] }
-            try {
+            let _ = try {
                 let _ = std.Vec.replace(mut list, i, updated)?
-            } catch { _ => {} }
+                true
+            } catch {
+                std.NotFound { .. } => false,
+            }
         }
     }
     Preferences {

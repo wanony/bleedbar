@@ -149,7 +149,7 @@ pub fn evaluate_display(snap: ProviderSnapshot, cfg: ProviderConfig, now_epoch: 
         }
     }
 
-    let lim_idx_opt = select_limiting_window_index(snap.windows.clone())
+    let lim_idx_opt = select_limiting_window_index(snap.windows)
     let lim_idx: u64 = lim_idx_opt ?? 0u64
 
     let eval_windows: Vec<EvaluatedWindow> = []
@@ -207,7 +207,7 @@ pub fn evaluate_display(snap: ProviderSnapshot, cfg: ProviderConfig, now_epoch: 
     let lim = eval_windows[lim_idx].clone()
     let raw_menu = match cfg.display_mode {
         .Compact => {
-            format_single_window_menu(lim.clone(), false, true, true)
+            format_single_window_menu(lim, false, true, true)
         },
         .BothWindows => {
             let parts: Vec<str> = []
@@ -232,7 +232,7 @@ pub fn evaluate_display(snap: ProviderSnapshot, cfg: ProviderConfig, now_epoch: 
                 }
             }
             if count == 0 {
-                format_single_window_menu(lim.clone(), false, cfg.show_percent, cfg.show_countdown)
+                format_single_window_menu(lim, false, cfg.show_percent, cfg.show_countdown)
             } else {
                 std.text.join(parts, " · ")
             }
