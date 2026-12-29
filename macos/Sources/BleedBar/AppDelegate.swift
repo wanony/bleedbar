@@ -6,10 +6,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let exitAfterFirstRender: Bool
 
     private var statusItem: NSStatusItem!
-    private let clusterView = StatusBarClusterView(frame: NSRect(x: 0, y: 0, width: 140, height: 22))
+    private let renderer = StatusBarRenderer()
     private let popover = NSPopover()
     private var controller: QuotaController!
     private var popoverVC: PopoverViewController!
+    private var appearanceObservation: NSKeyValueObservation?
+    private var openPopoverProvider: ProviderId?
 
     init(startupStartTime: CFAbsoluteTime, benchmarkLogPath: String?, exitAfterFirstRender: Bool) {
         self.startupStartTime = startupStartTime
@@ -44,53 +46,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
             button.title = ""
-            button.image = nil
-            button.addSubview(clusterView)
-            clusterView.frame = button.bounds
-            clusterView.autoresizingMask = [.width, .height]
-        }
+            button.target = self
+            button.action = #selector(handleStatusBarAction(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.setAccessibilityLabel("BleedBar")
 
-        clusterView.onProviderClick = { [weak self] provider, anchor in
-            self?.togglePopover(provider: provider, settings: false, anchor: anchor)
-        }
-        clusterView.onContextMenu = { [weak self] event, anchor in
-            self?.presentContextMenu(event: event, anchor: anchor)
+            appearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    self?.refreshUI(force: true)
+                }
+            }
         }
 
         controller.onUpdate = { [weak self] in
-            self?.refreshUI()
+            self?.refreshUI(force: false)
         }
 
-        refreshUI()
+        refreshUI(force: true)
         controller.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        appearanceObservation?.invalidate()
+        appearanceObservation = nil
         controller?.stop()
     }
 
     func popoverDidClose(_ notification: Notification) {
+        openPopoverProvider = nil
         controller?.setPopoverVisible(false)
     }
 
-    private func refreshUI() {
-        let width = clusterView.update(controller: controller)
-        statusItem?.length = width
+    private func refreshUI(force: Bool) {
+        guard let button = statusItem?.button else { return }
+        if let output = renderer.renderIfNeeded(controller: controller, appearance: button.effectiveAppearance, force: force) {
+            button.image = output.image
+            statusItem.length = output.width
+            button.setAccessibilityValue(output.accessibilityValue)
+            button.toolTip = output.toolTip
+        }
         if popover.isShown {
             popoverVC.rebuild()
         }
     }
 
-    private func togglePopover(provider: ProviderId, settings: Bool, anchor: NSView) {
-        if popover.isShown && !settings {
+    @objc private func handleStatusBarAction(_ sender: NSStatusBarButton) {
+        guard let event = NSApp.currentEvent else {
+            let fallback = controller.enabledProviders().first?.provider ?? .codex
+            togglePopover(provider: fallback, settings: false, anchorButton: sender, anchorRect: sender.bounds)
+            return
+        }
+
+        if event.type == .rightMouseUp {
+            presentContextMenu(event: event, anchor: sender)
+            return
+        }
+
+        let point = sender.convert(event.locationInWindow, from: nil)
+        let hit = renderer.segment(at: point)
+        let targetProvider = hit?.provider ?? controller.enabledProviders().first?.provider ?? .codex
+        let anchorRect = hit?.rect ?? sender.bounds
+        let openSettings = controller.enabledProviders().isEmpty
+        togglePopover(provider: targetProvider, settings: openSettings, anchorButton: sender, anchorRect: anchorRect)
+    }
+
+    private func togglePopover(provider: ProviderId, settings: Bool, anchorButton: NSStatusBarButton, anchorRect: NSRect) {
+        if popover.isShown && !settings && openPopoverProvider == provider {
             popover.performClose(nil)
             return
         }
+        openPopoverProvider = provider
         popoverVC.show(provider: provider, settings: settings)
-        let targetRect = anchor.bounds
         controller.setPopoverVisible(true)
-        popover.show(relativeTo: targetRect, of: anchor, preferredEdge: .minY)
+        popover.show(relativeTo: anchorRect, of: anchorButton, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
 
@@ -118,9 +149,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func handleOpenSettings() {
-        guard let anchor = statusItem.button else { return }
+        guard let button = statusItem.button else { return }
         let targetProvider = controller.enabledProviders().first?.provider ?? .codex
-        togglePopover(provider: targetProvider, settings: true, anchor: anchor)
+        togglePopover(provider: targetProvider, settings: true, anchorButton: button, anchorRect: button.bounds)
     }
 
     @objc private func handleQuit() {

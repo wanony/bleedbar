@@ -1,219 +1,266 @@
 import AppKit
+import Foundation
 
-final class ProviderSegmentButton: NSView {
+struct SegmentLayout: Equatable {
     let provider: ProviderId
-    var onPrimaryClick: ((ProviderId, NSView) -> Void)?
-    var onSecondaryClick: ((NSEvent) -> Void)?
-
-    private let iconView = NSImageView()
-    private let textField = NSTextField(labelWithString: "--")
-    private var isHighlighted = false {
-        didSet { needsDisplay = true }
-    }
-
-    init(provider: ProviderId) {
-        self.provider = provider
-        super.init(frame: NSRect(x: 0, y: 0, width: 64, height: 22))
-        wantsLayer = true
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel(provider.displayName)
-
-        iconView.imageScaling = .scaleProportionallyUpOrDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(iconView)
-
-        textField.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        textField.lineBreakMode = .byTruncatingTail
-        textField.alignment = .left
-        textField.isBezeled = false
-        textField.drawsBackground = false
-        textField.isEditable = false
-        textField.isSelectable = false
-        textField.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(textField)
-
-        NSLayoutConstraint.activate([
-            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 16),
-            iconView.heightAnchor.constraint(equalToConstant: 16),
-
-            textField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 4),
-            textField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            textField.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(display: EvaluatedDisplay, config: ProviderConfig, chibiPack: ChibiPack, loading: Bool) {
-        let iconSize: CGFloat = (config.icon_style == .chibi || config.icon_style == .custom) ? 18 : 15
-        iconView.image = IconAssets.shared.icon(for: provider, style: config.icon_style, pack: chibiPack, size: iconSize)
-        if let widthConstraint = iconView.constraints.first(where: { $0.firstAttribute == .width }) {
-            widthConstraint.constant = iconSize
-        }
-        if let heightConstraint = iconView.constraints.first(where: { $0.firstAttribute == .height }) {
-            heightConstraint.constant = iconSize
-        }
-
-        let text = display.menu_text
-        textField.stringValue = loading && display.windows.isEmpty ? "…" : text
-
-        if display.is_exhausted && !display.is_stale {
-            textField.textColor = .systemRed
-        } else if display.status == .authRequired {
-            textField.textColor = .systemOrange
-        } else if display.is_stale || display.status == .offline || display.status == .unavailable {
-            textField.textColor = .secondaryLabelColor
-        } else {
-            textField.textColor = .labelColor
-        }
-
-        setAccessibilityValue(display.accessibility_value)
-        toolTip = "\(provider.displayName) — \(display.accessibility_value)"
-        invalidateIntrinsicContentSize()
-        needsDisplay = true
-    }
-
-    override var intrinsicContentSize: NSSize {
-        let textSize = textField.intrinsicContentSize
-        let iconW: CGFloat = iconView.constraints.first(where: { $0.firstAttribute == .width })?.constant ?? 16
-        return NSSize(width: ceil(6 + iconW + 4 + textSize.width + 6), height: 22)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        if isHighlighted {
-            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4)
-            NSColor.quaternaryLabelColor.setFill()
-            path.fill()
-        }
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        isHighlighted = true
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        isHighlighted = false
-        let pt = convert(event.locationInWindow, from: nil)
-        if bounds.contains(pt) {
-            onPrimaryClick?(provider, self)
-        }
-    }
-
-    override func rightMouseDown(with event: NSEvent) {
-        onSecondaryClick?(event)
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-        onPrimaryClick?(provider, self)
-        return true
-    }
+    let rect: NSRect
 }
 
-final class StatusBarClusterView: NSView {
-    var onProviderClick: ((ProviderId, NSView) -> Void)?
-    var onContextMenu: ((NSEvent, NSView) -> Void)?
+struct StatusBarRenderOutput {
+    let image: NSImage
+    let width: CGFloat
+    let segments: [SegmentLayout]
+    let accessibilityValue: String
+    let toolTip: String
+}
 
-    private var segments: [ProviderId: ProviderSegmentButton] = [:]
-    private let stack = NSStackView()
-    private let emptyButton = NSButton(title: "BleedBar", target: nil, action: nil)
+// Renders the side-by-side status bar directly into a cached 2x Retina NSImage
+// with zero child NSViews on NSStatusBarButton. Avoids AppKit's continuous
+// _updateReplicants bitmap snapshot loop on macOS 27 and keeps idle CPU near 0%.
+final class StatusBarRenderer {
+    static let barHeight: CGFloat = 22.0
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
+    private var lastCacheKey: String = ""
+    private(set) var segments: [SegmentLayout] = []
 
-        emptyButton.bezelStyle = .inline
-        emptyButton.isBordered = false
-        emptyButton.font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        emptyButton.target = self
-        emptyButton.action = #selector(emptyClicked)
-        emptyButton.setAccessibilityLabel("BleedBar settings")
-
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func emptyClicked() {
-        onProviderClick?(.codex, self)
-    }
-
-    func update(controller: QuotaController) -> CGFloat {
+    func renderIfNeeded(
+        controller: QuotaController,
+        appearance: NSAppearance,
+        force: Bool = false
+    ) -> StatusBarRenderOutput? {
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let enabled = controller.enabledProviders()
-        for view in stack.arrangedSubviews {
-            stack.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
+        let key = makeCacheKey(controller: controller, enabled: enabled, isDark: isDark)
 
-        if enabled.isEmpty {
-            stack.addArrangedSubview(emptyButton)
-            let w = ceil(emptyButton.intrinsicContentSize.width + 12)
-            setFrameSize(NSSize(width: w, height: 22))
-            return w
+        if !force && key == lastCacheKey {
+            return nil
         }
+        lastCacheKey = key
 
-        var totalWidth: CGFloat = 4
-        for (idx, cfg) in enabled.enumerated() {
-            let seg = segments[cfg.provider] ?? {
-                let b = ProviderSegmentButton(provider: cfg.provider)
-                b.onPrimaryClick = { [weak self] pid, anchor in
-                    self?.onProviderClick?(pid, anchor)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let padX: CGFloat = 5.0
+        let iconGap: CGFloat = 4.0
+        let dividerWidth: CGFloat = 1.0
+        let dividerGap: CGFloat = 5.0
+
+        var rendered: StatusBarRenderOutput!
+        appearance.performAsCurrentDrawingAppearance {
+            if enabled.isEmpty {
+                let title = "BleedBar"
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                    .foregroundColor: NSColor.labelColor,
+                ]
+                let tSize = title.size(withAttributes: attrs)
+                let width = ceil(tSize.width + padX * 2 + 2)
+                let image = self.drawRetinaImage(width: width, height: Self.barHeight) {
+                    let y = floor((Self.barHeight - tSize.height) * 0.5)
+                    title.draw(at: NSPoint(x: padX + 1, y: y), withAttributes: attrs)
                 }
-                b.onSecondaryClick = { [weak self] event in
-                    guard let self = self else { return }
-                    self.onContextMenu?(event, b)
-                }
-                segments[cfg.provider] = b
-                return b
-            }()
-            if let disp = controller.evaluated[cfg.provider] {
-                seg.configure(
-                    display: disp,
-                    config: cfg,
-                    chibiPack: controller.preferences.chibi_pack,
-                    loading: controller.inFlight.contains(cfg.provider)
+                self.segments = []
+                rendered = StatusBarRenderOutput(
+                    image: image,
+                    width: width,
+                    segments: [],
+                    accessibilityValue: "No providers enabled",
+                    toolTip: "BleedBar — click to open settings"
                 )
+                return
             }
-            let segSize = seg.intrinsicContentSize
-            seg.translatesAutoresizingMaskIntoConstraints = false
-            let existingWidths = seg.constraints.filter { $0.firstAttribute == .width && $0.secondItem == nil }
-            if let first = existingWidths.first {
-                first.constant = segSize.width
-                if existingWidths.count > 1 {
-                    NSLayoutConstraint.deactivate(Array(existingWidths.dropFirst()))
+
+            struct ItemPlan {
+                let cfg: ProviderConfig
+                let text: String
+                let color: NSColor
+                let icon: NSImage
+                let iconSize: CGFloat
+                let textSize: NSSize
+                let segWidth: CGFloat
+                let a11y: String
+            }
+
+            var plans: [ItemPlan] = []
+            var totalWidth: CGFloat = 2.0
+
+            for (idx, cfg) in enabled.enumerated() {
+                let disp = controller.evaluated[cfg.provider]
+                let loading = controller.inFlight.contains(cfg.provider)
+                let text: String
+                let color: NSColor
+                let a11y: String
+
+                if let d = disp {
+                    text = loading && d.windows.isEmpty ? "…" : d.menu_text
+                    if d.is_exhausted && !d.is_stale {
+                        color = .systemRed
+                    } else if d.status == .authRequired {
+                        color = .systemOrange
+                    } else if d.is_stale || d.status == .offline || d.status == .unavailable {
+                        color = .secondaryLabelColor
+                    } else {
+                        color = .labelColor
+                    }
+                    a11y = d.accessibility_value
+                } else {
+                    text = loading ? "…" : "--"
+                    color = .secondaryLabelColor
+                    a11y = "\(cfg.provider.displayName): loading"
                 }
-            } else {
-                seg.widthAnchor.constraint(equalToConstant: segSize.width).isActive = true
+
+                let iconSize: CGFloat = (cfg.icon_style == .chibi || cfg.icon_style == .custom) ? 17.0 : 16.0
+                let rawIcon = IconAssets.shared.icon(
+                    for: cfg.provider,
+                    style: cfg.icon_style,
+                    pack: controller.preferences.chibi_pack,
+                    size: iconSize,
+                    isDark: isDark
+                )
+                let tSize = text.size(withAttributes: [.font: font])
+                let segW = ceil(padX + iconSize + iconGap + tSize.width + padX)
+                if idx > 0 {
+                    totalWidth += dividerGap + dividerWidth + dividerGap
+                }
+                totalWidth += segW
+                plans.append(ItemPlan(
+                    cfg: cfg,
+                    text: text,
+                    color: color,
+                    icon: rawIcon,
+                    iconSize: iconSize,
+                    textSize: tSize,
+                    segWidth: segW,
+                    a11y: a11y
+                ))
             }
-            if idx > 0 {
-                let sep = NSBox()
-                sep.boxType = .separator
-                sep.translatesAutoresizingMaskIntoConstraints = false
-                sep.widthAnchor.constraint(equalToConstant: 1).isActive = true
-                sep.heightAnchor.constraint(equalToConstant: 12).isActive = true
-                stack.addArrangedSubview(sep)
-                totalWidth += 1 + stack.spacing
+            totalWidth = ceil(totalWidth + 2.0)
+
+            var newSegments: [SegmentLayout] = []
+            let image = self.drawRetinaImage(width: totalWidth, height: Self.barHeight) {
+                var x: CGFloat = 2.0
+                for (idx, plan) in plans.enumerated() {
+                    if idx > 0 {
+                        x += dividerGap
+                        NSColor.tertiaryLabelColor.setFill()
+                        NSRect(x: floor(x), y: 5.5, width: dividerWidth, height: 11.0).fill()
+                        x += dividerWidth + dividerGap
+                    }
+                    let segRect = NSRect(x: x, y: 0, width: plan.segWidth, height: Self.barHeight)
+                    newSegments.append(SegmentLayout(provider: plan.cfg.provider, rect: segRect))
+
+                    let iconRect = NSRect(
+                        x: x + padX,
+                        y: floor((Self.barHeight - plan.iconSize) * 0.5),
+                        width: plan.iconSize,
+                        height: plan.iconSize
+                    )
+                    if plan.icon.isTemplate {
+                        let tinted = self.tintedTemplate(plan.icon, color: .labelColor)
+                        tinted.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                    } else {
+                        plan.icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                    }
+
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: font,
+                        .foregroundColor: plan.color,
+                    ]
+                    let textOrigin = NSPoint(
+                        x: x + padX + plan.iconSize + iconGap,
+                        y: floor((Self.barHeight - plan.textSize.height) * 0.5) + 0.5
+                    )
+                    plan.text.draw(at: textOrigin, withAttributes: attrs)
+                    x += plan.segWidth
+                }
             }
-            stack.addArrangedSubview(seg)
-            totalWidth += segSize.width + (idx > 0 ? stack.spacing : 0)
+
+            self.segments = newSegments
+            let summary = plans.map { $0.a11y }.joined(separator: " | ")
+            rendered = StatusBarRenderOutput(
+                image: image,
+                width: totalWidth,
+                segments: newSegments,
+                accessibilityValue: summary,
+                toolTip: summary
+            )
+        }
+        return rendered
+    }
+
+    func segment(at point: NSPoint) -> SegmentLayout? {
+        if let hit = segments.first(where: { $0.rect.contains(point) }) {
+            return hit
+        }
+        return segments.min(by: { abs($0.rect.midX - point.x) < abs($1.rect.midX - point.x) })
+    }
+
+    private func makeCacheKey(controller: QuotaController, enabled: [ProviderConfig], isDark: Bool) -> String {
+        var parts: [String] = [
+            isDark ? "D" : "L",
+            controller.preferences.chibi_pack.rawValue,
+            String(IconAssets.shared.customAvatarRevision),
+        ]
+        for cfg in enabled {
+            let d = controller.evaluated[cfg.provider]
+            let loading = controller.inFlight.contains(cfg.provider) ? "1" : "0"
+            parts.append([
+                cfg.provider.rawValue,
+                cfg.icon_style.rawValue,
+                d?.menu_text ?? "--",
+                d?.status.rawValue ?? "none",
+                (d?.is_stale ?? true) ? "s" : "f",
+                (d?.is_exhausted ?? false) ? "x" : "o",
+                loading,
+            ].joined(separator: ":"))
+        }
+        return parts.joined(separator: "|")
+    }
+
+    private func drawRetinaImage(width: CGFloat, height: CGFloat, _ drawBody: () -> Void) -> NSImage {
+        let scale: CGFloat = 2.0
+        let pxW = max(2, Int((width * scale).rounded()))
+        let pxH = max(2, Int((height * scale).rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return NSImage(size: NSSize(width: width, height: height))
+        }
+        rep.size = NSSize(width: width, height: height)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.cgContext.scaleBy(x: scale, y: scale)
+            ctx.cgContext.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.imageInterpolation = .high
+            drawBody()
+            ctx.flushGraphics()
         }
 
-        let clamped = max(28, ceil(totalWidth))
-        setFrameSize(NSSize(width: clamped, height: 22))
-        return clamped
+        let image = NSImage(size: NSSize(width: width, height: height))
+        image.addRepresentation(rep)
+        image.isTemplate = false
+        return image
+    }
+
+    private func tintedTemplate(_ image: NSImage, color: NSColor) -> NSImage {
+        let out = NSImage(size: image.size)
+        out.lockFocus()
+        let rect = NSRect(origin: .zero, size: image.size)
+        image.draw(in: rect)
+        color.set()
+        rect.fill(using: .sourceAtop)
+        out.unlockFocus()
+        out.isTemplate = false
+        return out
     }
 }

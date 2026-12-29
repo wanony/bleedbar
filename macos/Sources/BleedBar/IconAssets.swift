@@ -2,15 +2,16 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// Default provider icons are original local geometric vector marks (template images).
-// BleedBar is an unofficial personal tool not affiliated with or endorsed by OpenAI or Google.
-// No third-party mascot/avatar images are bundled; chibi sprites and custom avatars load
-// strictly from user-local files at runtime when explicitly enabled by the user.
+// Icons are loaded dynamically at runtime from locally installed official app bundles
+// (Codex/ChatGPT and Antigravity) or user-selected local files. No third-party brand
+// artwork, mascot sprites, or personal avatars are bundled in this repository or release.
+// BleedBar is an unofficial tool not affiliated with or endorsed by OpenAI or Google.
 final class IconAssets {
     static let shared = IconAssets()
 
     private var cache: [String: NSImage] = [:]
     private let lock = NSLock()
+    private(set) var customAvatarRevision: UInt64 = 0
 
     private init() {}
 
@@ -22,17 +23,16 @@ final class IconAssets {
 
     func customAvatarURL(for provider: ProviderId, baseDir: URL? = nil) -> URL {
         let dir = baseDir ?? defaultAvatarsDirectory()
-        let fileName: String
-        switch provider {
-        case .codex: fileName = "codex.png"
-        case .ag: fileName = "ag.png"
-        }
+        let fileName = provider == .codex ? "codex.png" : "ag.png"
         return dir.appendingPathComponent(fileName)
     }
 
     func hasCustomAvatar(for provider: ProviderId, baseDir: URL? = nil) -> Bool {
-        let url = customAvatarURL(for: provider, baseDir: baseDir)
-        return FileManager.default.isReadableFile(atPath: url.path)
+        FileManager.default.isReadableFile(atPath: customAvatarURL(for: provider, baseDir: baseDir).path)
+    }
+
+    func hasInstalledAppIcon(for provider: ProviderId) -> Bool {
+        resolveInstalledAppURL(for: provider) != nil
     }
 
     @discardableResult
@@ -49,41 +49,13 @@ final class IconAssets {
             return false
         }
 
-        // Center-crop to square and resample cleanly to 64x64 RGBA PNG.
         let side = min(cgSource.width, cgSource.height)
         let originX = (cgSource.width - side) / 2
         let originY = (cgSource.height - side) / 2
-        let cropRect = CGRect(x: originX, y: originY, width: side, height: side)
-        guard let cropped = cgSource.cropping(to: cropRect) else { return false }
-
-        let px = 64
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: px,
-            pixelsHigh: px,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else {
-            return false
-        }
-        NSGraphicsContext.saveGraphicsState()
-        guard let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
-            NSGraphicsContext.restoreGraphicsState()
-            return false
-        }
-        NSGraphicsContext.current = ctx
-        ctx.imageInterpolation = .high
-        ctx.cgContext.clear(CGRect(x: 0, y: 0, width: px, height: px))
-        ctx.cgContext.draw(cropped, in: CGRect(x: 0, y: 0, width: px, height: px))
-        ctx.flushGraphics()
-        NSGraphicsContext.restoreGraphicsState()
-
-        guard let pngData = rep.representation(using: .png, properties: [:]) else {
+        guard let cropped = cgSource.cropping(to: CGRect(x: originX, y: originY, width: side, height: side)),
+              let rep = renderToBitmapRep(cg: cropped, pointSize: 32, scale: 2, circularClip: false),
+              let pngData = rep.representation(using: .png, properties: [:])
+        else {
             return false
         }
 
@@ -95,6 +67,9 @@ final class IconAssets {
             return false
         }
         if baseDir == nil {
+            lock.lock()
+            customAvatarRevision &+= 1
+            lock.unlock()
             invalidateCache(for: provider)
         }
         return true
@@ -119,13 +94,14 @@ final class IconAssets {
         else {
             return nil
         }
-        return renderScaledImage(cg: cg, size: size, circularClip: true)
+        return makeRetinaImage(cg: cg, pointSize: size, circularClip: true, isTemplate: false)
     }
 
-    func icon(for provider: ProviderId, style: IconStyle, pack: ChibiPack, size: CGFloat) -> NSImage {
-        let pxKey = "\(provider.rawValue)-\(style.rawValue)-\(pack.rawValue)-\(Int(size.rounded()))"
+    func icon(for provider: ProviderId, style: IconStyle, pack: ChibiPack, size: CGFloat, isDark: Bool = true) -> NSImage {
+        let themeTag = isDark ? "dark" : "light"
+        let key = "\(provider.rawValue)-\(style.rawValue)-\(pack.rawValue)-\(Int((size * 2).rounded()))-\(themeTag)"
         lock.lock()
-        if let cached = cache[pxKey] {
+        if let cached = cache[key] {
             lock.unlock()
             return cached
         }
@@ -136,17 +112,14 @@ final class IconAssets {
             img = custom
         } else if style == .chibi, let chibi = loadChibiFrame0(provider: provider, pack: pack, size: size) {
             img = chibi
+        } else if let official = loadInstalledOfficialIcon(provider: provider, size: size, isDark: isDark) {
+            img = official
         } else {
-            switch provider {
-            case .codex:
-                img = drawCodexLogo(size: size)
-            case .ag:
-                img = drawAgLogo(size: size)
-            }
+            img = drawMinimalFallbackBadge(provider: provider, size: size)
         }
 
         lock.lock()
-        cache[pxKey] = img
+        cache[key] = img
         lock.unlock()
         return img
     }
@@ -164,11 +137,7 @@ final class IconAssets {
     }
 
     func chibiAssetURL(provider: ProviderId, pack: ChibiPack) -> URL? {
-        let fileName: String
-        switch provider {
-        case .codex: fileName = "openai.png"
-        case .ag: fileName = "gemini.png"
-        }
+        let fileName = provider == .codex ? "openai.png" : "gemini.png"
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".t3/projects/t3-theme/assets/processed")
             .appendingPathComponent(pack.folderName)
@@ -185,95 +154,232 @@ final class IconAssets {
         }
         let frameSize = min(192, fullCG.height, fullCG.width)
         guard frameSize > 0 else { return nil }
-        let cropRect = CGRect(x: 0, y: 0, width: frameSize, height: frameSize)
-        guard let cropped = fullCG.cropping(to: cropRect) else { return nil }
-        return renderScaledImage(cg: cropped, size: size, circularClip: false)
+        guard let cropped = fullCG.cropping(to: CGRect(x: 0, y: 0, width: frameSize, height: frameSize)) else {
+            return nil
+        }
+        return makeRetinaImage(cg: cropped, pointSize: size, circularClip: false, isTemplate: false)
     }
 
-    private func renderScaledImage(cg: CGImage, size: CGFloat, circularClip: Bool) -> NSImage {
-        let targetSize = NSSize(width: size, height: size)
-        let image = NSImage(size: targetSize)
-        image.lockFocus()
-        if let ctx = NSGraphicsContext.current {
-            ctx.imageInterpolation = .high
-            let dest = NSRect(origin: .zero, size: targetSize)
-            if circularClip {
-                let clip = NSBezierPath(ovalIn: dest)
-                clip.addClip()
-            }
-            ctx.cgContext.draw(cg, in: dest)
+    // MARK: - Official Local Installed App Icon Loading
+
+    private func resolveInstalledAppURL(for provider: ProviderId) -> URL? {
+        let ws = NSWorkspace.shared
+        let fm = FileManager.default
+        let bundleIds: [String]
+        let paths: [String]
+        switch provider {
+        case .codex:
+            bundleIds = ["com.openai.codex", "com.openai.chat"]
+            paths = ["/Applications/Codex.app", "/Applications/ChatGPT.app"]
+        case .ag:
+            bundleIds = ["com.google.antigravity"]
+            paths = ["/Applications/Antigravity.app"]
         }
-        image.unlockFocus()
-        image.isTemplate = false
+        for bid in bundleIds {
+            if let url = ws.urlForApplication(withBundleIdentifier: bid), fm.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        for path in paths where fm.fileExists(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    private func loadInstalledOfficialIcon(provider: ProviderId, size: CGFloat, isDark: Bool) -> NSImage? {
+        guard let appURL = resolveInstalledAppURL(for: provider) else { return nil }
+        let resURL = appURL.appendingPathComponent("Contents/Resources")
+        let fm = FileManager.default
+
+        switch provider {
+        case .codex:
+            let preferredNames = isDark
+                ? ["icon-codex-dark-color.png", "icon-codex-light.png"]
+                : ["icon-codex-light.png", "icon-codex-dark-color.png"]
+            for name in preferredNames {
+                let candidate = resURL.appendingPathComponent(name)
+                if fm.isReadableFile(atPath: candidate.path),
+                   let cg = loadCGImage(from: candidate) {
+                    let trimmed = trimTransparentPadding(cgImage: cg, insetRatio: 0.03)
+                    return makeRetinaImage(cg: trimmed, pointSize: size, circularClip: false, isTemplate: false)
+                }
+            }
+            let tpl = resURL.appendingPathComponent("chatgptTemplate@2x.png")
+            if fm.isReadableFile(atPath: tpl.path),
+               let cg = loadCGImage(from: tpl) {
+                return makeRetinaImage(cg: cg, pointSize: size, circularClip: false, isTemplate: true)
+            }
+        case .ag:
+            let icns = resURL.appendingPathComponent("icon.icns")
+            if fm.isReadableFile(atPath: icns.path),
+               let img = NSImage(contentsOf: icns),
+               let cg = bestCGImage(from: img) {
+                let trimmed = trimTransparentPadding(cgImage: cg, insetRatio: 0.03)
+                return makeRetinaImage(cg: trimmed, pointSize: size, circularClip: false, isTemplate: false)
+            }
+        }
+
+        let wsIcon = NSWorkspace.shared.icon(forFile: appURL.path)
+        if let cg = bestCGImage(from: wsIcon) {
+            let trimmed = trimTransparentPadding(cgImage: cg, insetRatio: 0.03)
+            return makeRetinaImage(cg: trimmed, pointSize: size, circularClip: false, isTemplate: false)
+        }
+        return nil
+    }
+
+    private func loadCGImage(from url: URL) -> CGImage? {
+        guard let data = try? Data(contentsOf: url),
+              let rep = NSBitmapImageRep(data: data)
+        else {
+            return nil
+        }
+        return rep.cgImage
+    }
+
+    private func bestCGImage(from image: NSImage) -> CGImage? {
+        var best: CGImage?
+        var bestPixels = 0
+        for rep in image.representations {
+            if let bitmap = rep as? NSBitmapImageRep, let cg = bitmap.cgImage {
+                let px = cg.width * cg.height
+                if px > bestPixels {
+                    bestPixels = px
+                    best = cg
+                }
+            }
+        }
+        if let found = best { return found }
+        var rect = NSRect(x: 0, y: 0, width: 256, height: 256)
+        return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+    }
+
+    private func trimTransparentPadding(cgImage: CGImage, insetRatio: CGFloat) -> CGImage {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width >= 16, height >= 16 else { return cgImage }
+
+        // Scan alpha channel on a bounded <=128px proxy to keep launch fast.
+        let maxScan = 128
+        let scanW = min(maxScan, width)
+        let scanH = min(maxScan, height)
+        var alphaPixels = [UInt8](repeating: 0, count: scanW * scanH)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: &alphaPixels,
+            width: scanW,
+            height: scanH,
+            bitsPerComponent: 8,
+            bytesPerRow: scanW,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+        ) else {
+            return cgImage
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: scanW, height: scanH))
+
+        var minX = scanW
+        var maxX = -1
+        var minY = scanH
+        var maxY = -1
+        for y in 0..<scanH {
+            let row = y * scanW
+            for x in 0..<scanW where alphaPixels[row + x] > 8 {
+                if x < minX { minX = x }
+                if x > maxX { maxX = x }
+                if y < minY { minY = y }
+                if y > maxY { maxY = y }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return cgImage }
+
+        let scaleX = CGFloat(width) / CGFloat(scanW)
+        let scaleY = CGFloat(height) / CGFloat(scanH)
+        let contentW = CGFloat(maxX - minX + 1) * scaleX
+        let contentH = CGFloat(maxY - minY + 1) * scaleY
+        let side = max(contentW, contentH) * (1.0 + insetRatio * 2.0)
+
+        let centerX = (CGFloat(minX + maxX + 1) * 0.5) * scaleX
+        let centerY = (CGFloat(minY + maxY + 1) * 0.5) * scaleY
+        var cropX = floor(centerX - side * 0.5)
+        var cropY = floor(centerY - side * 0.5)
+        let cropSide = min(ceil(side), CGFloat(min(width, height)))
+        cropX = max(0, min(cropX, CGFloat(width) - cropSide))
+        cropY = max(0, min(cropY, CGFloat(height) - cropSide))
+
+        let cropRect = CGRect(x: cropX, y: cropY, width: cropSide, height: cropSide)
+        return cgImage.cropping(to: cropRect) ?? cgImage
+    }
+
+    // MARK: - Retina Rendering & Minimal Monochrome Fallback
+
+    private func renderToBitmapRep(cg: CGImage, pointSize: CGFloat, scale: CGFloat, circularClip: Bool) -> NSBitmapImageRep? {
+        let px = max(1, Int((pointSize * scale).rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: px,
+            pixelsHigh: px,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        rep.size = NSSize(width: pointSize, height: pointSize)
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = nsCtx
+        let cgCtx = nsCtx.cgContext
+        cgCtx.scaleBy(x: scale, y: scale)
+        cgCtx.clear(CGRect(x: 0, y: 0, width: pointSize, height: pointSize))
+        cgCtx.interpolationQuality = .high
+        let dest = CGRect(x: 0, y: 0, width: pointSize, height: pointSize)
+        if circularClip {
+            let clip = NSBezierPath(ovalIn: dest)
+            clip.addClip()
+        }
+        cgCtx.draw(cg, in: dest)
+        nsCtx.flushGraphics()
+        return rep
+    }
+
+    private func makeRetinaImage(cg: CGImage, pointSize: CGFloat, circularClip: Bool, isTemplate: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: pointSize, height: pointSize))
+        if let rep = renderToBitmapRep(cg: cg, pointSize: pointSize, scale: 2.0, circularClip: circularClip) {
+            image.addRepresentation(rep)
+        } else {
+            image.addRepresentation(NSBitmapImageRep(cgImage: cg))
+        }
+        image.isTemplate = isTemplate
         return image
     }
 
-    // Minimal geometric 6-arc hexagonal knot mark (original procedural artwork).
-    private func drawCodexLogo(size: CGFloat) -> NSImage {
+    private func drawMinimalFallbackBadge(provider: ProviderId, size: CGFloat) -> NSImage {
+        let glyph = provider == .codex ? ">_" : "AG"
         let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let cx = rect.midX
-            let cy = rect.midY
-            let r = min(rect.width, rect.height) * 0.25
-            let orbit = min(rect.width, rect.height) * 0.19
-            ctx.setStrokeColor(NSColor.black.cgColor)
-            ctx.setLineWidth(max(1.2, size * 0.085))
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
+            let inset = rect.insetBy(dx: 0.75, dy: 0.75)
+            let box = NSBezierPath(roundedRect: inset, xRadius: 4, yRadius: 4)
+            NSColor.black.setStroke()
+            box.lineWidth = 1.2
+            box.stroke()
 
-            for i in 0..<6 {
-                let angle = CGFloat(i) * (.pi / 3.0) + (.pi / 6.0)
-                let px = cx + cos(angle) * orbit
-                let py = cy + sin(angle) * orbit
-                let path = CGMutablePath()
-                path.addArc(
-                    center: CGPoint(x: px, y: py),
-                    radius: r,
-                    startAngle: angle - 1.25,
-                    endAngle: angle + 1.55,
-                    clockwise: false
-                )
-                ctx.addPath(path)
-                ctx.strokePath()
-            }
-            return true
-        }
-        img.isTemplate = true
-        return img
-    }
-
-    // Minimal geometric orbital delta-A chevron mark (original procedural artwork).
-    private func drawAgLogo(size: CGFloat) -> NSImage {
-        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let w = rect.width
-            let h = rect.height
-            ctx.setStrokeColor(NSColor.black.cgColor)
-            ctx.setLineWidth(max(1.3, size * 0.1))
-            ctx.setLineCap(.round)
-            ctx.setLineJoin(.round)
-
-            let chevron = CGMutablePath()
-            chevron.move(to: CGPoint(x: w * 0.20, y: h * 0.18))
-            chevron.addQuadCurve(
-                to: CGPoint(x: w * 0.50, y: h * 0.86),
-                control: CGPoint(x: w * 0.34, y: h * 0.62)
+            let fontSize = max(7.0, size * 0.44)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .bold),
+                .foregroundColor: NSColor.black,
+            ]
+            let textSize = glyph.size(withAttributes: attrs)
+            let origin = NSPoint(
+                x: (rect.width - textSize.width) * 0.5,
+                y: (rect.height - textSize.height) * 0.5
             )
-            chevron.addQuadCurve(
-                to: CGPoint(x: w * 0.80, y: h * 0.18),
-                control: CGPoint(x: w * 0.66, y: h * 0.62)
-            )
-            ctx.addPath(chevron)
-            ctx.strokePath()
-
-            let bridge = CGMutablePath()
-            bridge.move(to: CGPoint(x: w * 0.31, y: h * 0.40))
-            bridge.addQuadCurve(
-                to: CGPoint(x: w * 0.69, y: h * 0.40),
-                control: CGPoint(x: w * 0.50, y: h * 0.53)
-            )
-            ctx.addPath(bridge)
-            ctx.strokePath()
+            glyph.draw(at: origin, withAttributes: attrs)
             return true
         }
         img.isTemplate = true

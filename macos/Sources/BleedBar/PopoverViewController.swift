@@ -174,11 +174,13 @@ final class PopoverViewController: NSViewController {
         header.spacing = 8
 
         let iconView = NSImageView()
+        let isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         iconView.image = IconAssets.shared.icon(
             for: selectedProvider,
             style: cfg.icon_style,
             pack: controller.preferences.chibi_pack,
-            size: 28
+            size: 28,
+            isDark: isDark
         )
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.translatesAutoresizingMaskIntoConstraints = false

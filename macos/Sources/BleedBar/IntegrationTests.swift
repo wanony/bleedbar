@@ -119,13 +119,45 @@ enum IntegrationTests {
             expect(chibiCx != nil && chibiAg != nil, "local t3 chibi crop works", failures: &failures)
         }
 
-        // 8. StatusBarClusterView & PopoverViewController layout across configs
-        let cluster = StatusBarClusterView(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
-        let w2 = cluster.update(controller: controller)
+        // 8. Official app icon detection + Dark/Light resolution
+        let darkCx = IconAssets.shared.icon(for: .codex, style: .logo, pack: .standard, size: 16, isDark: true)
+        let lightCx = IconAssets.shared.icon(for: .codex, style: .logo, pack: .standard, size: 16, isDark: false)
+        let darkAg = IconAssets.shared.icon(for: .ag, style: .logo, pack: .standard, size: 16, isDark: true)
+        expect(darkCx.size.width == 16 && lightCx.size.width == 16 && darkAg.size.width == 16, "official/fallback icons sized 16pt", failures: &failures)
+
+        // 9. StatusBarRenderer caching, hit-testing, reorder & PopoverViewController layout
+        // Reset order to [codex, ag] after test 5 swapped them.
+        if controller.preferences.providers.first?.provider == .ag {
+            controller.moveProvider(.codex, delta: -1)
+        }
+        let renderer = StatusBarRenderer()
+        let darkAppearance = NSAppearance(named: .darkAqua) ?? .currentDrawing()
+        let lightAppearance = NSAppearance(named: .aqua) ?? .currentDrawing()
+
+        let r2 = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        expect(r2 != nil && r2!.segments.count == 2, "initial 2-provider render", failures: &failures)
+        let cached = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        expect(cached == nil, "unchanged state hits render cache (0 CPU)", failures: &failures)
+        let reLight = renderer.renderIfNeeded(controller: controller, appearance: lightAppearance, force: false)
+        expect(reLight != nil, "appearance change invalidates cache", failures: &failures)
+
+        if let seg0 = reLight?.segments.first, let seg1 = reLight?.segments.last {
+            expect(renderer.segment(at: NSPoint(x: seg0.rect.midX, y: 11))?.provider == .codex, "left hit is codex", failures: &failures)
+            expect(renderer.segment(at: NSPoint(x: seg1.rect.midX, y: 11))?.provider == .ag, "right hit is ag", failures: &failures)
+        }
+
+        controller.moveProvider(.ag, delta: -1)
+        let reordered = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        expect(reordered?.segments.first?.provider == .ag && reordered?.segments.last?.provider == .codex, "reorder reflected in renderer", failures: &failures)
+        controller.moveProvider(.ag, delta: 1)
+
+        let w2 = r2?.width ?? 0
         controller.setProviderEnabled(.codex, enabled: false)
-        let w1 = cluster.update(controller: controller)
+        let r1 = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        let w1 = r1?.width ?? 0
         controller.setProviderEnabled(.ag, enabled: false)
-        let w0 = cluster.update(controller: controller)
+        let r0 = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        let w0 = r0?.width ?? 0
         expect(w2 > w1 && w1 > 0 && w0 > 0, "status bar widths adapt (\(w2), \(w1), \(w0))", failures: &failures)
 
         controller.setProviderEnabled(.codex, enabled: true)
@@ -137,8 +169,10 @@ enum IntegrationTests {
         vc.show(provider: .ag, settings: true)
         expect(vc.preferredContentSize.height > 180, "settings popover sized", failures: &failures)
 
+        let cxInstalled = IconAssets.shared.hasInstalledAppIcon(for: .codex)
+        let agInstalled = IconAssets.shared.hasInstalledAppIcon(for: .ag)
         if failures.isEmpty {
-            print("INTEGRATION_TESTS: OK (chibi_packs_detected=\(packs.count))")
+            print("INTEGRATION_TESTS: OK (chibi_packs_detected=\(packs.count) installed_icons=codex:\(cxInstalled),ag:\(agInstalled))")
             return 0
         }
         for f in failures {
