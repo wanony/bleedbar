@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var controller: QuotaController!
     private var popoverVC: PopoverViewController!
     private var appearanceObservation: NSKeyValueObservation?
+    private var lastObservedIsDark: Bool?
     private var openPopoverProvider: ProviderId?
 
     init(startupStartTime: CFAbsoluteTime, benchmarkLogPath: String?, exitAfterFirstRender: Bool) {
@@ -54,9 +55,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.setAccessibilityLabel("BleedBar")
 
-            appearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            lastObservedIsDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            appearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] btn, _ in
+                guard let self = self else { return }
+                let nowDark = btn.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                guard nowDark != self.lastObservedIsDark else { return }
+                self.lastObservedIsDark = nowDark
                 DispatchQueue.main.async {
-                    self?.refreshUI(force: true)
+                    self.refreshUI(force: false)
                 }
             }
         }
