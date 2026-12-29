@@ -1,0 +1,123 @@
+namespace bleedbar.core
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn parse_digits(text: str, start: u64, count: u64) -> Result<i64, str> {
+    let acc: i64 = 0
+    for i in 0..count {
+        let b = text.byte(start + i)
+        if !is_ascii_digit(b) {
+            return .Err("invalid_timestamp")
+        }
+        acc = acc * 10 + (b - 48u8).to_i64()
+    }
+    .Ok(acc)
+}
+
+priv fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+priv fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap_year(year) { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// Strictly parses YYYY-MM-DDTHH:MM:SSZ into UTC Unix epoch seconds.
+pub fn parse_utc_iso8601(text: str) -> Result<i64, str> {
+    if text.len() != 20 {
+        return .Err("invalid_timestamp")
+    }
+    if text.byte(4) != 45u8 || text.byte(7) != 45u8 || text.byte(10) != 84u8
+        || text.byte(13) != 58u8 || text.byte(16) != 58u8 || text.byte(19) != 90u8
+    {
+        return .Err("invalid_timestamp")
+    }
+    let year = match parse_digits(text, 0, 4) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let month = match parse_digits(text, 5, 2) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let day = match parse_digits(text, 8, 2) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let hour = match parse_digits(text, 11, 2) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let minute = match parse_digits(text, 14, 2) { .Ok(v) => v, .Err(e) => return .Err(e) }
+    let second = match parse_digits(text, 17, 2) { .Ok(v) => v, .Err(e) => return .Err(e) }
+
+    if year < 1970 || year > 2999 || month < 1 || month > 12 {
+        return .Err("invalid_timestamp")
+    }
+    let max_day = days_in_month(year, month)
+    if day < 1 || day > max_day || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 {
+        return .Err("invalid_timestamp")
+    }
+    let days = days_from_civil(year, month, day)
+    .Ok(days * 86400 + hour * 3600 + minute * 60 + second)
+}
+
+pub fn format_countdown(now_epoch: i64, reset_epoch: i64) -> str {
+    let diff = reset_epoch - now_epoch
+    if diff <= 0 {
+        return "due"
+    }
+    if diff < 60 {
+        return "${diff}s"
+    }
+    if diff < 3600 {
+        let m = diff / 60
+        return "${m}m"
+    }
+    if diff < 86400 {
+        let h = diff / 3600
+        let m = (diff % 3600) / 60
+        if m == 0 {
+            return "${h}h"
+        }
+        return "${h}h${m}m"
+    }
+    let d = diff / 86400
+    let h = (diff % 86400) / 3600
+    if h == 0 {
+        return "${d}d"
+    }
+    "${d}d${h}h"
+}
+
+pub fn format_age(now_epoch: i64, fetched_at: i64) -> str {
+    if fetched_at <= 0 {
+        return "never"
+    }
+    if now_epoch < fetched_at - 5 {
+        return "clock rollback"
+    }
+    let diff = if now_epoch <= fetched_at { 0i64 } else { now_epoch - fetched_at }
+    if diff < 10 {
+        return "just now"
+    }
+    if diff < 60 {
+        return "${diff}s ago"
+    }
+    if diff < 3600 {
+        let m = diff / 60
+        return "${m}m ago"
+    }
+    if diff < 86400 {
+        let h = diff / 3600
+        return "${h}h ago"
+    }
+    let d = diff / 86400
+    "${d}d ago"
+}

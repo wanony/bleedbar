@@ -1,0 +1,5 @@
+Package {
+    name: "bleedbar.core"
+    src: "."
+    caps: []
+}

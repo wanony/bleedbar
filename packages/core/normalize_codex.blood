@@ -1,0 +1,252 @@
+namespace bleedbar.core
+
+priv fn codex_window_meta(duration_mins_opt: Option<u32>, fallback_label: str) -> (WindowKind, str, u32) {
+    match duration_mins_opt {
+        .Some(300u32) => (.Short5h, "5h", 300u32),
+        .Some(10080u32) => (.Weekly, "weekly", 10080u32),
+        .Some(43200u32) => (.Monthly, "monthly", 43200u32),
+        .Some(m) if m > 0 => {
+            let lbl = if m % 1440u32 == 0 {
+                "${m / 1440u32}d"
+            } else if m % 60u32 == 0 {
+                "${m / 60u32}h"
+            } else {
+                "${m}m"
+            }
+            (.Custom, lbl, m)
+        },
+        _ => (.Custom, fallback_label.clone(), 0u32),
+    }
+}
+
+priv fn parse_codex_window(cursor: std.json.Cursor, fallback_label: str) -> Result<Option<QuotaWindow>, str> fails { std.json.Bad } {
+    let k = cursor.kind()?
+    if k == .Null {
+        return .Ok(.None)
+    }
+    if k != .Object {
+        return .Err("invalid_window")
+    }
+    let used_cursor = match cursor.get_field("usedPercent")? {
+        .Some(c) => c,
+        .None => return .Err("missing_used_percent"),
+    }
+    if used_cursor.kind()? != .Number {
+        return .Err("invalid_used_percent")
+    }
+    let used = used_cursor.as_f64()?
+    if !cursor_is_finite_number(used) || used < 0.0 || used > 100.0 {
+        return .Err("invalid_used_percent")
+    }
+    let rem_bps = round_f64_to_u32((100.0 - used) * 100.0, 10000u32)
+
+    let duration_opt: Option<u32> = .None
+    if cursor.get_field("windowDurationMins")? is .Some(dc) {
+        let dk = dc.kind()?
+        if dk == .Null {
+            duration_opt = .None
+        } else if dk == .Number {
+            let mins = dc.as_i64()?
+            if mins <= 0 || mins > 5256000 {
+                return .Err("invalid_duration")
+            }
+            duration_opt = .Some(mins.to_u32())
+        } else {
+            return .Err("invalid_duration")
+        }
+    }
+
+    let reset_epoch: Option<i64> = .None
+    if cursor.get_field("resetsAt")? is .Some(rc) {
+        let rk = rc.kind()?
+        if rk == .Null {
+            reset_epoch = .None
+        } else if rk == .Number {
+            let ts = rc.as_i64()?
+            if ts <= 0 {
+                return .Err("invalid_timestamp")
+            }
+            reset_epoch = .Some(ts)
+        } else {
+            return .Err("invalid_timestamp")
+        }
+    }
+
+    let (kind, label, dur) = codex_window_meta(duration_opt, fallback_label)
+    .Ok(.Some(QuotaWindow {
+        kind,
+        label,
+        duration_mins: dur,
+        remaining_bps: rem_bps,
+        reset_epoch,
+    }))
+}
+
+priv fn sort_codex_windows(mut windows: Vec<QuotaWindow>) {
+    let n = windows.len()
+    if n < 2 {
+        return
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let di = if windows[i].duration_mins == 0 { 9999999u32 } else { windows[i].duration_mins }
+            let dj = if windows[j].duration_mins == 0 { 9999999u32 } else { windows[j].duration_mins }
+            if dj < di {
+                let tmp = windows[i].clone()
+                let other = windows[j].clone()
+                try {
+                    let _ = std.Vec.replace(mut windows, i, move other)?
+                    let _ = std.Vec.replace(mut windows, j, move tmp)?
+                } catch { _ => {} }
+            }
+        }
+    }
+}
+
+priv fn extract_codex_windows(snapshot: std.json.Cursor) -> Result<(Vec<QuotaWindow>, bool), str> fails { std.json.Bad } {
+    if snapshot.kind()? != .Object {
+        return .Err("invalid_rate_limits")
+    }
+    let windows: Vec<QuotaWindow> = []
+    if snapshot.get_field("primary")? is .Some(pc) {
+        match parse_codex_window(pc, "primary")? {
+            .Ok(.Some(w)) => windows.push(move w),
+            .Ok(.None) => {},
+            .Err(e) => return .Err(e),
+        }
+    }
+    if snapshot.get_field("secondary")? is .Some(sc) {
+        match parse_codex_window(sc, "secondary")? {
+            .Ok(.Some(w)) => {
+                if !(windows.any { existing => existing.label == w.label && existing.duration_mins == w.duration_mins }) {
+                    windows.push(move w)
+                }
+            },
+            .Ok(.None) => {},
+            .Err(e) => return .Err(e),
+        }
+    }
+    let reached = false
+    if snapshot.get_field("spendControlReached")? is .Some(spc) {
+        if spc.kind()? == .Bool && spc.as_bool()? {
+            reached = true
+        }
+    }
+    if snapshot.get_field("rateLimitReachedType")? is .Some(rlr) {
+        if rlr.kind()? != .Null {
+            reached = true
+        }
+    }
+    .Ok((move windows, reached))
+}
+
+/// Normalizes a Codex app-server `account/rateLimits/read` JSON-RPC response (or bare result)
+/// into a sanitized ProviderSnapshot. Drops accountId, credits.balance, and upsell banners.
+pub fn normalize_codex_json(raw: [u8], fetched_at: i64) -> Result<ProviderSnapshot, str> {
+    match validate_unique_json(raw) {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e),
+    }
+    try {
+        let root = std.json.Cursor.new(raw)
+        if root.kind()? != .Object {
+            return .Err("invalid_root")
+        }
+        if root.get_field("error")? is .Some(err_c) {
+            if err_c.kind()? != .Null {
+                return .Err("rpc_error")
+            }
+        }
+        let body = match root.get_field("result")? {
+            .Some(r) => r,
+            .None => root,
+        }
+        if body.kind()? != .Object {
+            return .Err("invalid_result")
+        }
+
+        let ordinary_allowed: Option<bool> = .None
+        if body.get_field("ordinaryUsageAllowed")? is .Some(oc) {
+            let ok = oc.kind()?
+            if ok == .Bool {
+                ordinary_allowed = .Some(oc.as_bool()?)
+            } else if ok != .Null {
+                return .Err("invalid_ordinary_allowed")
+            }
+        }
+
+        let windows: Vec<QuotaWindow> = []
+        let limit_reached = false
+        let had_primary_obj = false
+
+        if body.get_field("rateLimits")? is .Some(rl) {
+            if rl.kind()? == .Object {
+                had_primary_obj = true
+                match extract_codex_windows(rl)? {
+                    .Ok((ws, r)) => {
+                        windows = move ws
+                        limit_reached = r
+                    },
+                    .Err(e) => return .Err(e),
+                }
+            } else if rl.kind()? != .Null {
+                return .Err("invalid_rate_limits")
+            }
+        }
+
+        // Fall back to rateLimitsByLimitId.codex only when rateLimits yielded no windows.
+        if windows.is_empty() {
+            if body.get_field("rateLimitsByLimitId")? is .Some(by_id) {
+                if by_id.kind()? == .Object {
+                    if by_id.get_field("codex")? is .Some(codex_rl) {
+                        if codex_rl.kind()? == .Object {
+                            had_primary_obj = true
+                            match extract_codex_windows(codex_rl)? {
+                                .Ok((ws, r)) => {
+                                    windows = move ws
+                                    if r { limit_reached = true }
+                                },
+                                .Err(e) => return .Err(e),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let explicit_block = limit_reached || ordinary_allowed == .Some(false)
+        if windows.is_empty() && !explicit_block {
+            if had_primary_obj {
+                return .Err("missing_windows")
+            }
+            return .Err("missing_rate_limits")
+        }
+
+        sort_codex_windows(mut windows)
+
+        let any_zero = windows.any { w => w.remaining_bps == 0 }
+        let exhausted = explicit_block || any_zero
+        let reset_pending = windows.any { w =>
+            if w.reset_epoch is .Some(r) { fetched_at >= r } else { false }
+        }
+        let status: SnapshotStatus = if exhausted {
+            .Exhausted
+        } else if reset_pending {
+            .ResetPending
+        } else {
+            .Fresh
+        }
+
+        .Ok(ProviderSnapshot {
+            provider: .Codex,
+            fetched_at,
+            status,
+            windows: move windows,
+            ordinary_usage_allowed: ordinary_allowed,
+            limit_reached: exhausted,
+            reason: "",
+        })
+    } catch {
+        _ => .Err("malformed_json"),
+    }
+}

@@ -1,0 +1,96 @@
+namespace bleedbar.cabi
+
+priv fn write_bytes_out(text: str, mut out: [u8]) -> i64 {
+    let n = text.len()
+    if n > out.len() {
+        return -2
+    }
+    for i in 0..n {
+        out[i] = text.byte(i)
+    }
+    n.to_i64()
+}
+
+priv fn ok_envelope(value_json: str) -> str {
+    "{\"ok\":true,\"value\":${value_json}}"
+}
+
+priv fn err_envelope(code: str) -> str {
+    "{\"ok\":false,\"error\":${std.json.encode(code)}}"
+}
+
+@export("bleedbar_abi_version")
+pub fn c_abi_version() -> u32 {
+    1u32
+}
+
+@export("bleedbar_normalize_ag")
+pub fn c_normalize_ag(raw: [u8], fetched_at: i64, mut out: [u8]) -> i64 {
+    let payload = match bleedbar.core.normalize_ag_json(raw, fetched_at) {
+        .Ok(snap) => ok_envelope(std.json.encode(snap)),
+        .Err(code) => err_envelope(code),
+    }
+    write_bytes_out(payload, mut out)
+}
+
+@export("bleedbar_normalize_codex")
+pub fn c_normalize_codex(raw: [u8], fetched_at: i64, mut out: [u8]) -> i64 {
+    let payload = match bleedbar.core.normalize_codex_json(raw, fetched_at) {
+        .Ok(snap) => ok_envelope(std.json.encode(snap)),
+        .Err(code) => err_envelope(code),
+    }
+    write_bytes_out(payload, mut out)
+}
+
+@export("bleedbar_evaluate_display")
+pub fn c_evaluate_display(
+    snapshot_json: [u8],
+    config_json: [u8],
+    now_epoch: i64,
+    stale_after_secs: i64,
+    mut out: [u8],
+) -> i64 {
+    let payload = try {
+        let snap_str = std.text.from_utf8_slice(snapshot_json)?
+        let cfg_str = std.text.from_utf8_slice(config_json)?
+        let snap = std.json.decode<bleedbar.core.ProviderSnapshot>(snap_str)?
+        let cfg = std.json.decode<bleedbar.core.ProviderConfig>(cfg_str)?
+        let eval = bleedbar.core.evaluate_display(snap, cfg, now_epoch, stale_after_secs)
+        ok_envelope(std.json.encode(eval))
+    } catch {
+        _ => err_envelope("invalid_input"),
+    }
+    write_bytes_out(payload, mut out)
+}
+
+@export("bleedbar_format_countdown")
+pub fn c_format_countdown(now_epoch: i64, reset_epoch: i64, mut out: [u8]) -> i64 {
+    let text = bleedbar.core.format_countdown(now_epoch, reset_epoch)
+    write_bytes_out(text, mut out)
+}
+
+@export("bleedbar_next_refresh_delay")
+pub fn c_next_refresh_delay(
+    snapshot_json: [u8],
+    now_epoch: i64,
+    consecutive_failures: u32,
+    base_interval_secs: u64,
+) -> u64 {
+    let snap_opt: Option<bleedbar.core.ProviderSnapshot> = if snapshot_json.is_empty() {
+        .None
+    } else {
+        try {
+            let s = std.text.from_utf8_slice(snapshot_json)?
+            .Some(std.json.decode<bleedbar.core.ProviderSnapshot>(s)?)
+        } catch {
+            _ => .None,
+        }
+    }
+    bleedbar.core.next_refresh_delay_secs(snap_opt, now_epoch, consecutive_failures, base_interval_secs)
+}
+
+@export("bleedbar_normalize_prefs")
+pub fn c_normalize_prefs(raw: [u8], mut out: [u8]) -> i64 {
+    let prefs = bleedbar.core.normalize_preferences(raw)
+    write_bytes_out(std.json.encode(prefs), mut out)
+}

@@ -1,0 +1,277 @@
+namespace bleedbar.core
+
+pub const AG_CANONICAL_POOL: str = "antigravity:gemini:local-v1"
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Maps known Antigravity Gemini pool aliases to one canonical pool identifier.
+/// Unrecognized or unrelated provider names return .None.
+pub fn canonical_ag_pool(alias: str) -> Option<str> {
+    let lower = ascii_lower_str(alias.trim())
+    match lower {
+        "neon" | "helium" | "carbon" | "hydrogen" | "gemini" | "antigravity" | "ag" => {
+            .Some(AG_CANONICAL_POOL)
+        },
+        _ => .None,
+    }
+}
+
+/// Collapses multiple aliases that share the same Antigravity Gemini pool.
+pub fn dedupe_ag_aliases(aliases: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for alias in aliases {
+        if canonical_ag_pool(alias) is .Some(pool) {
+            if !(out.any { existing => existing == pool }) {
+                out.push(move pool)
+            }
+        }
+    }
+    move out
+}
+
+priv fn ag_window_kind(window_name: str) -> Option<WindowKind> {
+    match window_name {
+        "5h" => .Some(.Short5h),
+        "weekly" => .Some(.Weekly),
+        "monthly" => .Some(.Monthly),
+        _ => .None,
+    }
+}
+
+priv fn ag_window_duration_mins(kind: WindowKind) -> u32 {
+    match kind {
+        .Short5h => 300u32,
+        .Weekly => 10080u32,
+        .Monthly => 43200u32,
+        .Custom => 0u32,
+    }
+}
+
+priv fn ag_window_order(kind: WindowKind) -> u32 {
+    match kind {
+        .Short5h => 0u32,
+        .Weekly => 1u32,
+        .Monthly => 2u32,
+        .Custom => 3u32,
+    }
+}
+
+priv fn sort_windows_by_order(mut windows: Vec<QuotaWindow>) {
+    let n = windows.len()
+    if n < 2 {
+        return
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let a = ag_window_order(windows[i].kind)
+            let b = ag_window_order(windows[j].kind)
+            let swap = if a != b {
+                b < a
+            } else {
+                windows[j].duration_mins < windows[i].duration_mins
+            }
+            if swap {
+                let tmp = windows[i].clone()
+                let other = windows[j].clone()
+                try {
+                    let _ = std.Vec.replace(mut windows, i, move other)?
+                    let _ = std.Vec.replace(mut windows, j, move tmp)?
+                } catch { _ => {} }
+            }
+        }
+    }
+}
+
+priv fn parse_ag_bucket(bucket: std.json.Cursor) -> Result<Option<QuotaWindow>, str> fails { std.json.Bad } {
+    if bucket.kind()? != .Object {
+        return .Err("invalid_bucket")
+    }
+    let id = match bucket.opt_str("id")? {
+        .Some(v) => v,
+        .None => return .Err("missing_bucket_id"),
+    }
+    // Strictly ignore non-Gemini buckets (e.g. 3p-* pools).
+    if !id.starts_with("gemini-") {
+        return .Ok(.None)
+    }
+    // Reject conflicting unit/amount fields that could indicate mixed quota units.
+    if bucket.get_field("unit")?.is_some() || bucket.get_field("remaining_amount")?.is_some() {
+        return .Err("conflicting_units")
+    }
+    let window_name = match bucket.opt_str("window")? {
+        .Some(v) => v,
+        .None => return .Err("missing_window"),
+    }
+    let kind = match ag_window_kind(window_name) {
+        .Some(k) => k,
+        .None => return .Err("unknown_window"),
+    }
+    let expected_id = "gemini-${window_name}"
+    if id != expected_id {
+        return .Err("ambiguous_pool")
+    }
+    let rem_cursor = match bucket.get_field("remaining_fraction")? {
+        .Some(c) => c,
+        .None => return .Err("missing_remaining"),
+    }
+    if rem_cursor.kind()? != .Number {
+        return .Err("invalid_remaining")
+    }
+    let frac = rem_cursor.as_f64()?
+    if !cursor_is_finite_number(frac) || frac < 0.0 || frac > 1.0 {
+        return .Err("invalid_remaining")
+    }
+    let bps = round_f64_to_u32(frac * 10000.0, 10000u32)
+
+    let reset_epoch: Option<i64> = .None
+    if bucket.get_field("reset_time")? is .Some(rc) {
+        let rk = rc.kind()?
+        if rk == .Null {
+            reset_epoch = .None
+        } else if rk == .Str {
+            let ts = rc.as_str()?
+            match parse_utc_iso8601(ts) {
+                .Ok(epoch) => reset_epoch = .Some(epoch),
+                .Err(e) => return .Err(e),
+            }
+        } else {
+            return .Err("invalid_timestamp")
+        }
+    }
+
+    .Ok(.Some(QuotaWindow {
+        kind,
+        label: window_name,
+        duration_mins: ag_window_duration_mins(kind),
+        remaining_bps: bps,
+        reset_epoch,
+    }))
+}
+
+/// Normalizes an `agy usage --json` payload into a sanitized ProviderSnapshot.
+/// Only `gemini-*` buckets are retained; all response text and group names are dropped.
+pub fn normalize_ag_json(raw: [u8], fetched_at: i64) -> Result<ProviderSnapshot, str> {
+    match validate_unique_json(raw) {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e),
+    }
+    try {
+        let root = std.json.Cursor.new(raw)
+        if root.kind()? != .Object {
+            return .Err("invalid_root")
+        }
+        let status_str = match root.opt_str("status")? {
+            .Some(s) => s,
+            .None => return .Err("missing_status"),
+        }
+        if status_str != "SUCCESS" && status_str != "success" && status_str != "ok" {
+            return .Err("unexpected_status")
+        }
+        let command = match root.get_field("command")? {
+            .Some(c) => c,
+            .None => return .Err("missing_command"),
+        }
+        if command.kind()? != .Object {
+            return .Err("invalid_command")
+        }
+        let cmd_name = match command.opt_str("name")? {
+            .Some(s) => s,
+            .None => return .Err("missing_command_name"),
+        }
+        if cmd_name != "usage" && cmd_name != "/usage" {
+            return .Err("unexpected_command")
+        }
+        let data = match command.get_field("data")? {
+            .Some(c) => c,
+            .None => return .Err("missing_data"),
+        }
+        if data.kind()? != .Object {
+            return .Err("invalid_data")
+        }
+        let groups = match data.get_field("groups")? {
+            .Some(c) => c,
+            .None => return .Err("missing_groups"),
+        }
+        if groups.kind()? != .Array {
+            return .Err("invalid_groups")
+        }
+
+        let windows: Vec<QuotaWindow> = []
+        let origin_group: Option<u64> = .None
+        let g_iter = groups
+        let group_idx: u64 = 0
+        while g_iter.next_elem()? is .Some(group) {
+            if group.kind()? != .Object {
+                return .Err("invalid_group")
+            }
+            let buckets = match group.get_field("buckets")? {
+                .Some(c) => c,
+                .None => return .Err("missing_buckets"),
+            }
+            if buckets.kind()? != .Array {
+                return .Err("invalid_buckets")
+            }
+            let b_iter = buckets
+            while b_iter.next_elem()? is .Some(bucket) {
+                match parse_ag_bucket(bucket)? {
+                    .Err(e) => return .Err(e),
+                    .Ok(.None) => {},
+                    .Ok(.Some(w)) => {
+                        if origin_group is .Some(prev) {
+                            if prev != group_idx {
+                                return .Err("split_group")
+                            }
+                        } else {
+                            origin_group = .Some(group_idx)
+                        }
+                        if (windows.any { existing => existing.label == w.label }) {
+                            return .Err("duplicate_window")
+                        }
+                        windows.push(move w)
+                    },
+                }
+            }
+            group_idx += 1
+        }
+
+        if windows.is_empty() {
+            return .Err("missing_pool")
+        }
+        sort_windows_by_order(mut windows)
+
+        let exhausted = windows.any { w => w.remaining_bps == 0 }
+        let reset_pending = windows.any { w =>
+            if w.reset_epoch is .Some(r) { fetched_at >= r } else { false }
+        }
+        let snap_status: SnapshotStatus = if exhausted {
+            .Exhausted
+        } else if reset_pending {
+            .ResetPending
+        } else {
+            .Fresh
+        }
+
+        .Ok(ProviderSnapshot {
+            provider: .Ag,
+            fetched_at,
+            status: snap_status,
+            windows: move windows,
+            ordinary_usage_allowed: .None,
+            limit_reached: exhausted,
+            reason: "",
+        })
+    } catch {
+        _ => .Err("malformed_json"),
+    }
+}

@@ -1,0 +1,61 @@
+namespace bleedbar.core
+
+priv fn json_field_key_str(field: std.json.Field) -> str fails { std.json.Bad } {
+    field.key_str()?
+}
+
+priv fn check_unique_value(cursor: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let k = cursor.kind()?
+    if k == .Object {
+        let obj = cursor
+        let seen: Vec<str> = []
+        while obj.next_field()? is .Some(field) {
+            let name = json_field_key_str(field)?
+            if (seen.any { existing => existing == name }) {
+                return false
+            }
+            if !check_unique_value(field.value)? {
+                return false
+            }
+            seen.push(move name)
+        }
+        return true
+    }
+    if k == .Array {
+        let arr = cursor
+        while arr.next_elem()? is .Some(elem) {
+            if !check_unique_value(elem)? {
+                return false
+            }
+        }
+        return true
+    }
+    true
+}
+
+/// Validates UTF-8, single complete JSON document, and absence of duplicate keys anywhere.
+pub fn validate_unique_json(text: [u8]) -> Result<(), str> {
+    if !std.bytes.is_valid_utf8(text) {
+        return .Err("invalid_utf8")
+    }
+    try {
+        let stream = std.json.Cursor.new(text)
+        if stream.next_doc()?.is_none() {
+            return .Err("empty_json")
+        }
+        if !stream.at_end() {
+            return .Err("trailing_json")
+        }
+        let root = std.json.Cursor.new(text)
+        if !check_unique_value(root)? {
+            return .Err("duplicate_key")
+        }
+        .Ok(())
+    } catch {
+        _ => .Err("malformed_json"),
+    }
+}
+
+pub fn cursor_is_finite_number(val: f64) -> bool {
+    val == val && val > -1.0e308 && val < 1.0e308
+}

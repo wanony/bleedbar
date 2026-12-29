@@ -1,0 +1,53 @@
+namespace bleedbar.cabi
+
+priv fn bytes_to_str(buf: [u8], len: u64) -> str {
+    let b = std.bytes.Bytes.with_capacity(len)
+    for i in 0..len {
+        b.push_byte(buf[i])
+    }
+    b.to_str() ?? ""
+}
+
+test "cabi version and countdown fit/overflow" {
+    assert c_abi_version() == 1u32
+    let small: [u8; 2] = [0u8, 0u8]
+    assert c_format_countdown(100, 3760, mut small) == -2
+    let buf: [u8; 32] = [0u8; 32]
+    let n = c_format_countdown(100, 3760, mut buf)
+    assert n == 4
+    assert bytes_to_str(buf, n.to_u64()) == "1h1m"
+}
+
+test "cabi normalize, evaluate, refresh delay, and prefs" {
+    let ag = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2026-12-28T21:39:30Z"}]}]}}}"#
+    let out: [u8; 4096] = [0u8; 4096]
+    let n = c_normalize_ag(ag, 1798482152, mut out)
+    assert n > 0
+    let body = bytes_to_str(out, n.to_u64())
+    assert body.contains("\"ok\":true")
+
+    let tiny: [u8; 8] = [0u8; 8]
+    assert c_normalize_ag(ag, 1798482152, mut tiny) == -2
+
+    let bad = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[]}}}"#
+    let n_bad = c_normalize_ag(bad, 1798482152, mut out)
+    assert n_bad > 0
+    assert bytes_to_str(out, n_bad.to_u64()).contains("\"ok\":false")
+
+    let codex = r#"{"result":{"rateLimits":{"primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":1798493970}}}}"#
+    let n_cx = c_normalize_codex(codex, 1798482152, mut out)
+    assert n_cx > 0
+    let cx_body = bytes_to_str(out, n_cx.to_u64())
+    assert cx_body.contains("\"ok\":true")
+    assert cx_body.contains("7500")
+
+    let prefs_out: [u8; 2048] = [0u8; 2048]
+    let np = c_normalize_prefs(r#"{"providers":[{"provider":"claude"}]}"#, mut prefs_out)
+    assert np > 0
+    let ptext = bytes_to_str(prefs_out, np.to_u64())
+    assert !ptext.contains("claude")
+    assert ptext.contains("Codex")
+    assert ptext.contains("Ag")
+
+    assert c_next_refresh_delay("", 1798482152, 2u32, 120u64) == 60u64
+}

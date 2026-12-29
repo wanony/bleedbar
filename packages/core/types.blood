@@ -1,0 +1,146 @@
+namespace bleedbar.core
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ProviderId {
+    Codex,
+    Ag,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum WindowKind {
+    Short5h,
+    Weekly,
+    Monthly,
+    Custom,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum SnapshotStatus {
+    Fresh,
+    Stale,
+    Exhausted,
+    ResetPending,
+    Offline,
+    AuthRequired,
+    Unavailable,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DisplayMode {
+    Compact,
+    BothWindows,
+    Custom,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum IconStyle {
+    Logo,
+    Chibi,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ChibiPack {
+    Standard,
+    Winter,
+    Pyjama,
+}
+
+@derive(Eq, std.Json)
+pub struct QuotaWindow {
+    pub kind: WindowKind,
+    pub label: str,
+    pub duration_mins: u32,
+    pub remaining_bps: u32,
+    pub reset_epoch: Option<i64>,
+}
+
+/// Converts basis points (0..=10000) to an integer percentage (0..=100).
+/// Non-zero values below 1% clamp up to 1% so 0% strictly means exhausted.
+pub fn QuotaWindow.remaining_percent(w: QuotaWindow) -> u32 {
+    if w.remaining_bps == 0 {
+        return 0
+    }
+    if w.remaining_bps < 100 {
+        return 1
+    }
+    let rounded = (w.remaining_bps + 50) / 100
+    std.num.clamp(rounded, 0u32, 100u32)
+}
+
+@derive(Eq, std.Json)
+pub struct ProviderSnapshot {
+    pub provider: ProviderId,
+    pub fetched_at: i64,
+    pub status: SnapshotStatus,
+    pub windows: Vec<QuotaWindow>,
+    pub ordinary_usage_allowed: Option<bool>,
+    pub limit_reached: bool,
+    pub reason: str,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct ProviderConfig {
+    pub provider: ProviderId,
+    pub enabled: bool = true,
+    pub display_mode: DisplayMode = .Compact,
+    pub show_short_window: bool = true,
+    pub show_weekly_window: bool = true,
+    pub show_percent: bool = true,
+    pub show_countdown: bool = true,
+    pub icon_style: IconStyle = .Logo,
+}
+
+@derive(Eq, std.Json)
+pub struct Preferences {
+    pub version: u32 = 1,
+    pub providers: Vec<ProviderConfig>,
+    pub chibi_pack: ChibiPack = .Standard,
+    pub refresh_interval_secs: u64 = 120,
+}
+
+@derive(Eq, std.Json)
+pub struct EvaluatedWindow {
+    pub label: str,
+    pub remaining_percent: u32,
+    pub remaining_bps: u32,
+    pub reset_epoch: Option<i64>,
+    pub countdown: str,
+    pub reset_due: bool,
+    pub is_limiting: bool,
+}
+
+@derive(Eq, std.Json)
+pub struct EvaluatedDisplay {
+    pub provider: ProviderId,
+    pub status: SnapshotStatus,
+    pub menu_text: str,
+    pub accessibility_value: str,
+    pub is_stale: bool,
+    pub is_exhausted: bool,
+    pub needs_refresh: bool,
+    pub has_subminute_countdown: bool,
+    pub last_sync_age: str,
+    pub reason: str,
+    pub windows: Vec<EvaluatedWindow>,
+}
+
+pub fn unavailable_snapshot(provider: ProviderId, fetched_at: i64, status: SnapshotStatus, reason: str) -> ProviderSnapshot {
+    ProviderSnapshot {
+        provider,
+        fetched_at,
+        status,
+        windows: [],
+        ordinary_usage_allowed: .None,
+        limit_reached: false,
+        reason: reason.clone(),
+    }
+}
+
+pub fn round_f64_to_u32(val: f64, max_val: u32) -> u32 {
+    if val <= 0.0 {
+        return 0
+    }
+    let rounded = (val + 0.5).to_u64()
+    let capped = std.num.min(rounded, max_val.to_u64())
+    capped.to_u32()
+}

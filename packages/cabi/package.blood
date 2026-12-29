@@ -1,0 +1,9 @@
+Package {
+    name: "bleedbar.cabi"
+    src: "."
+    caps: []
+    deps: [
+        Dep { name: "bleedbar.core" }
+    ]
+    ffi: Ffi { symbols: ["bleedbar_*"] }
+}

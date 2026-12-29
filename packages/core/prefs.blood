@@ -1,0 +1,219 @@
+namespace bleedbar.core
+
+pub fn default_provider_config(provider: ProviderId, enabled: bool) -> ProviderConfig {
+    ProviderConfig {
+        provider,
+        enabled,
+        display_mode: .Compact,
+        show_short_window: true,
+        show_weekly_window: true,
+        show_percent: true,
+        show_countdown: true,
+        icon_style: .Logo,
+    }
+}
+
+pub fn default_preferences() -> Preferences {
+    Preferences {
+        version: 1u32,
+        providers: [
+            default_provider_config(.Codex, true),
+            default_provider_config(.Ag, true),
+        ],
+        chibi_pack: .Standard,
+        refresh_interval_secs: 120u64,
+    }
+}
+
+priv fn parse_provider_id_json(c: std.json.Cursor) -> Option<ProviderId> fails { std.json.Bad } {
+    if c.kind()? != .Str {
+        return .None
+    }
+    match c.as_str()? {
+        "Codex" | "codex" => .Some(.Codex),
+        "Ag" | "ag" | "antigravity" => .Some(.Ag),
+        _ => .None,
+    }
+}
+
+priv fn parse_display_mode_json(c: std.json.Cursor) -> DisplayMode fails { std.json.Bad } {
+    if c.kind()? != .Str {
+        return .Compact
+    }
+    match c.as_str()? {
+        "BothWindows" | "bothWindows" | "both" => .BothWindows,
+        "Custom" | "custom" => .Custom,
+        _ => .Compact,
+    }
+}
+
+priv fn parse_icon_style_json(c: std.json.Cursor) -> IconStyle fails { std.json.Bad } {
+    if c.kind()? != .Str {
+        return .Logo
+    }
+    match c.as_str()? {
+        "Chibi" | "chibi" => .Chibi,
+        _ => .Logo,
+    }
+}
+
+priv fn parse_chibi_pack_json(c: std.json.Cursor) -> ChibiPack fails { std.json.Bad } {
+    if c.kind()? != .Str {
+        return .Standard
+    }
+    match c.as_str()? {
+        "Winter" | "winter" => .Winter,
+        "Pyjama" | "pyjama" => .Pyjama,
+        _ => .Standard,
+    }
+}
+
+/// Parses and sanitizes persisted preferences JSON.
+/// Drops unsupported providers, deduplicates Codex/Ag while preserving order,
+/// and falls back cleanly on corrupt input.
+pub fn normalize_preferences(raw: [u8]) -> Preferences {
+    if !std.bytes.is_valid_utf8(raw) {
+        return default_preferences()
+    }
+    try {
+        let root = std.json.Cursor.new(raw)
+        if root.kind()? != .Object {
+            return default_preferences()
+        }
+        let chibi_pack: ChibiPack = .Standard
+        if root.get_field("chibi_pack")? is .Some(cp) {
+            chibi_pack = parse_chibi_pack_json(cp)?
+        }
+        let refresh: u64 = 120u64
+        if root.get_field("refresh_interval_secs")? is .Some(rc) {
+            if rc.kind()? == .Number {
+                refresh = std.num.clamp(rc.as_u64()?, 60u64, 600u64)
+            }
+        }
+        let providers: Vec<ProviderConfig> = []
+        let had_codex = false
+        let had_ag = false
+        if root.get_field("providers")? is .Some(arr_c) {
+            if arr_c.kind()? == .Array {
+                let iter = arr_c
+                while iter.next_elem()? is .Some(item) {
+                    if item.kind()? != .Object {
+                        continue
+                    }
+                    let pid_opt: Option<ProviderId> = match item.get_field("provider")? {
+                        .Some(pc) => parse_provider_id_json(pc)?,
+                        .None => .None,
+                    }
+                    let pid = match pid_opt {
+                        .Some(p) => p,
+                        .None => continue,
+                    }
+                    if pid == .Codex && had_codex { continue }
+                    if pid == .Ag && had_ag { continue }
+                    if pid == .Codex { had_codex = true }
+                    if pid == .Ag { had_ag = true }
+
+                    let enabled = item.bool_or("enabled", true)?
+                    let display_mode: DisplayMode = match item.get_field("display_mode")? {
+                        .Some(dc) => parse_display_mode_json(dc)?,
+                        .None => .Compact,
+                    }
+                    let show_short = item.bool_or("show_short_window", true)?
+                    let show_weekly = item.bool_or("show_weekly_window", true)?
+                    let show_percent = item.bool_or("show_percent", true)?
+                    let show_countdown = item.bool_or("show_countdown", true)?
+                    let icon_style: IconStyle = match item.get_field("icon_style")? {
+                        .Some(ic) => parse_icon_style_json(ic)?,
+                        .None => .Logo,
+                    }
+                    providers.push(ProviderConfig {
+                        provider: pid,
+                        enabled,
+                        display_mode,
+                        show_short_window: show_short,
+                        show_weekly_window: show_weekly,
+                        show_percent,
+                        show_countdown,
+                        icon_style,
+                    })
+                }
+            }
+        }
+        if providers.is_empty() {
+            return Preferences {
+                version: 1u32,
+                providers: [
+                    default_provider_config(.Codex, true),
+                    default_provider_config(.Ag, true),
+                ],
+                chibi_pack,
+                refresh_interval_secs: refresh,
+            }
+        }
+        if !had_codex {
+            providers.push(default_provider_config(.Codex, false))
+        }
+        if !had_ag {
+            providers.push(default_provider_config(.Ag, false))
+        }
+        Preferences {
+            version: 1u32,
+            providers: move providers,
+            chibi_pack,
+            refresh_interval_secs: refresh,
+        }
+    } catch {
+        _ => default_preferences(),
+    }
+}
+
+pub fn move_provider(prefs: Preferences, provider: ProviderId, delta: i32) -> Preferences {
+    let list = prefs.providers.clone()
+    let idx_opt: Option<u64> = .None
+    for i in 0..list.len() {
+        if list[i].provider == provider {
+            idx_opt = .Some(i)
+            break
+        }
+    }
+    let idx = match idx_opt {
+        .Some(v) => v,
+        .None => return prefs.clone(),
+    }
+    let n = list.len()
+    let target_i64 = idx.to_i64() + delta.to_i64()
+    if target_i64 < 0 || target_i64 >= n.to_i64() {
+        return prefs.clone()
+    }
+    let target = target_i64.to_u64()
+    let a = list[idx]
+    let b = list[target]
+    try {
+        let _ = std.Vec.replace(mut list, idx, b)?
+        let _ = std.Vec.replace(mut list, target, a)?
+    } catch { _ => {} }
+    Preferences {
+        version: prefs.version,
+        providers: move list,
+        chibi_pack: prefs.chibi_pack,
+        refresh_interval_secs: prefs.refresh_interval_secs,
+    }
+}
+
+pub fn set_provider_enabled(prefs: Preferences, provider: ProviderId, enabled: bool) -> Preferences {
+    let list = prefs.providers.clone()
+    for i in 0..list.len() {
+        if list[i].provider == provider {
+            let updated = ProviderConfig { enabled, ..list[i] }
+            try {
+                let _ = std.Vec.replace(mut list, i, updated)?
+            } catch { _ => {} }
+        }
+    }
+    Preferences {
+        version: prefs.version,
+        providers: move list,
+        chibi_pack: prefs.chibi_pack,
+        refresh_interval_secs: prefs.refresh_interval_secs,
+    }
+}

@@ -1,0 +1,321 @@
+namespace bleedbar.core
+
+pub const DEFAULT_STALE_AFTER_SECS: i64 = 300
+
+/// Selects the limiting window index: lowest remaining_bps wins.
+/// Tie-breaker 1: earliest non-none reset_epoch.
+/// Tie-breaker 2: shortest positive duration_mins.
+pub fn select_limiting_window_index(windows: Vec<QuotaWindow>) -> Option<u64> {
+    if windows.is_empty() {
+        return .None
+    }
+    let best: u64 = 0
+    for i in 1..windows.len() {
+        let cur = windows[i].clone()
+        let prev = windows[best].clone()
+        let better = if cur.remaining_bps != prev.remaining_bps {
+            cur.remaining_bps < prev.remaining_bps
+        } else {
+            match (cur.reset_epoch, prev.reset_epoch) {
+                (.Some(cr), .Some(pr)) if cr != pr => cr < pr,
+                (.Some(_), .None) => true,
+                (.None, .Some(_)) => false,
+                _ => {
+                    let cd = if cur.duration_mins == 0 { 9999999u32 } else { cur.duration_mins }
+                    let pd = if prev.duration_mins == 0 { 9999999u32 } else { prev.duration_mins }
+                    cd < pd
+                },
+            }
+        }
+        if better {
+            best = i
+        }
+    }
+    .Some(best)
+}
+
+priv fn compact_window_tag(label: str) -> str {
+    if label == "weekly" {
+        "7d"
+    } else if label == "monthly" {
+        "30d"
+    } else {
+        label.clone()
+    }
+}
+
+priv fn window_matches_custom(w: QuotaWindow, cfg: ProviderConfig) -> bool {
+    match w.kind {
+        .Short5h => cfg.show_short_window,
+        .Weekly => cfg.show_weekly_window,
+        .Monthly => cfg.show_weekly_window,
+        .Custom => cfg.show_short_window || cfg.show_weekly_window,
+    }
+}
+
+priv fn provider_display_name(provider: ProviderId) -> str {
+    match provider {
+        .Codex => "Codex",
+        .Ag => "Antigravity",
+    }
+}
+
+priv fn format_single_window_menu(w: EvaluatedWindow, show_label: bool, show_percent: bool, show_countdown: bool) -> str {
+    let parts: Vec<str> = []
+    if show_label {
+        parts.push(compact_window_tag(w.label))
+    }
+    let want_pct = show_percent || !show_countdown
+    if want_pct {
+        parts.push("${w.remaining_percent}%")
+    }
+    if show_countdown && w.reset_epoch.is_some() {
+        parts.push(w.countdown.clone())
+    }
+    std.text.join(parts, " ")
+}
+
+/// Evaluates a snapshot against per-provider display config at `now_epoch`.
+/// Never fabricates 0% or 100% for missing, offline, or auth-required states.
+pub fn evaluate_display(snap: ProviderSnapshot, cfg: ProviderConfig, now_epoch: i64, stale_after_secs: i64) -> EvaluatedDisplay {
+    let age_text = format_age(now_epoch, snap.fetched_at)
+    let pname = provider_display_name(snap.provider)
+
+    if snap.status == .AuthRequired {
+        return EvaluatedDisplay {
+            provider: snap.provider,
+            status: .AuthRequired,
+            menu_text: "auth",
+            accessibility_value: "${pname}: sign in required, last synced ${age_text}",
+            is_stale: true,
+            is_exhausted: false,
+            needs_refresh: true,
+            has_subminute_countdown: false,
+            last_sync_age: age_text,
+            reason: snap.reason.clone(),
+            windows: [],
+        }
+    }
+    if snap.status == .Offline || snap.status == .Unavailable {
+        let label = if snap.status == .Offline { "offline" } else { "unavailable" }
+        return EvaluatedDisplay {
+            provider: snap.provider,
+            status: snap.status,
+            menu_text: "--",
+            accessibility_value: "${pname}: ${label}, last synced ${age_text}",
+            is_stale: true,
+            is_exhausted: false,
+            needs_refresh: true,
+            has_subminute_countdown: false,
+            last_sync_age: age_text,
+            reason: snap.reason.clone(),
+            windows: [],
+        }
+    }
+
+    let clock_rollback = snap.fetched_at > 0 && now_epoch < snap.fetched_at - 5
+    if snap.windows.is_empty() {
+        let explicit_exhausted = snap.limit_reached || snap.ordinary_usage_allowed == .Some(false)
+        if explicit_exhausted {
+            let stale_now = clock_rollback || (now_epoch - snap.fetched_at > stale_after_secs)
+            let st: SnapshotStatus = if stale_now { .Stale } else { .Exhausted }
+            let txt = if stale_now { "~0%" } else { "0%" }
+            return EvaluatedDisplay {
+                provider: snap.provider,
+                status: st,
+                menu_text: txt,
+                accessibility_value: "${pname}: exhausted, synced ${age_text}",
+                is_stale: stale_now,
+                is_exhausted: true,
+                needs_refresh: stale_now,
+                has_subminute_countdown: false,
+                last_sync_age: age_text,
+                reason: snap.reason.clone(),
+                windows: [],
+            }
+        }
+        return EvaluatedDisplay {
+            provider: snap.provider,
+            status: .Unavailable,
+            menu_text: "--",
+            accessibility_value: "${pname}: unavailable, last synced ${age_text}",
+            is_stale: true,
+            is_exhausted: false,
+            needs_refresh: true,
+            has_subminute_countdown: false,
+            last_sync_age: age_text,
+            reason: snap.reason.clone(),
+            windows: [],
+        }
+    }
+
+    let lim_idx_opt = select_limiting_window_index(snap.windows.clone())
+    let lim_idx: u64 = lim_idx_opt ?? 0u64
+
+    let eval_windows: Vec<EvaluatedWindow> = []
+    let any_reset_due = false
+    let any_subminute = false
+    let any_zero = false
+
+    for i in 0..snap.windows.len() {
+        let w = snap.windows[i].clone()
+        let pct = w.remaining_percent()
+        if w.remaining_bps == 0 {
+            any_zero = true
+        }
+        let cd = match w.reset_epoch {
+            .Some(r) => format_countdown(now_epoch, r),
+            .None => "",
+        }
+        let due = match w.reset_epoch {
+            .Some(r) => now_epoch >= r,
+            .None => false,
+        }
+        if due {
+            any_reset_due = true
+        }
+        if w.reset_epoch is .Some(r) {
+            if r > now_epoch && (r - now_epoch) < 60 {
+                any_subminute = true
+            }
+        }
+        eval_windows.push(EvaluatedWindow {
+            label: w.label,
+            remaining_percent: pct,
+            remaining_bps: w.remaining_bps,
+            reset_epoch: w.reset_epoch,
+            countdown: cd,
+            reset_due: due,
+            is_limiting: i == lim_idx,
+        })
+    }
+
+    let age_stale = clock_rollback || (snap.fetched_at <= 0) || (now_epoch - snap.fetched_at > stale_after_secs)
+    let is_exhausted = snap.limit_reached || snap.ordinary_usage_allowed == .Some(false) || any_zero
+    let effective_status: SnapshotStatus = if any_reset_due {
+        .ResetPending
+    } else if age_stale {
+        .Stale
+    } else if is_exhausted {
+        .Exhausted
+    } else {
+        .Fresh
+    }
+    let is_stale = age_stale || any_reset_due
+    let needs_refresh = age_stale || any_reset_due
+
+    let lim = eval_windows[lim_idx].clone()
+    let raw_menu = match cfg.display_mode {
+        .Compact => {
+            format_single_window_menu(lim.clone(), false, true, true)
+        },
+        .BothWindows => {
+            let parts: Vec<str> = []
+            for ew in eval_windows {
+                let tag = compact_window_tag(ew.label)
+                parts.push("${tag} ${ew.remaining_percent}%")
+            }
+            std.text.join(parts, " · ")
+        },
+        .Custom => {
+            let parts: Vec<str> = []
+            let count: u64 = 0
+            for i in 0..snap.windows.len() {
+                if window_matches_custom(snap.windows[i].clone(), cfg) {
+                    count += 1
+                    parts.push(format_single_window_menu(
+                        eval_windows[i].clone(),
+                        true,
+                        cfg.show_percent,
+                        cfg.show_countdown,
+                    ))
+                }
+            }
+            if count == 0 {
+                format_single_window_menu(lim.clone(), false, cfg.show_percent, cfg.show_countdown)
+            } else {
+                std.text.join(parts, " · ")
+            }
+        },
+    }
+
+    let menu_text = if is_stale { "~${raw_menu}" } else { raw_menu }
+
+    let a11y_parts: Vec<str> = []
+    if is_exhausted && !any_reset_due {
+        a11y_parts.push("${pname}: exhausted, ${lim.remaining_percent}% remaining")
+    } else {
+        a11y_parts.push("${pname}: ${lim.remaining_percent}% remaining")
+    }
+    if lim.reset_epoch.is_some() {
+        if lim.reset_due {
+            a11y_parts.push("reset due")
+        } else {
+            a11y_parts.push("resets in ${lim.countdown}")
+        }
+    }
+    if age_stale {
+        a11y_parts.push("stale")
+    }
+    a11y_parts.push("synced ${age_text}")
+
+    EvaluatedDisplay {
+        provider: snap.provider,
+        status: effective_status,
+        menu_text,
+        accessibility_value: std.text.join(a11y_parts, ", "),
+        is_stale,
+        is_exhausted,
+        needs_refresh,
+        has_subminute_countdown: any_subminute,
+        last_sync_age: age_text,
+        reason: snap.reason.clone(),
+        windows: move eval_windows,
+    }
+}
+
+/// Computes next refresh interval in seconds with bounded exponential backoff on failures
+/// and reset-boundary alignment. Never returns less than 5 seconds.
+pub fn next_refresh_delay_secs(
+    snap_opt: Option<ProviderSnapshot>,
+    now_epoch: i64,
+    consecutive_failures: u32,
+    base_interval_secs: u64,
+) -> u64 {
+    let base = std.num.clamp(base_interval_secs, 60u64, 600u64)
+    if consecutive_failures > 0 {
+        let shift = std.num.min(consecutive_failures - 1u32, 4u32)
+        let delay: u64 = 30u64
+        for _ in 0..shift {
+            delay = delay * 2u64
+        }
+        return std.num.min(delay, 300u64)
+    }
+    if snap_opt is .Some(snap) {
+        let earliest_future: Option<i64> = .None
+        let any_due = false
+        for w in snap.windows {
+            if w.reset_epoch is .Some(r) {
+                if r <= now_epoch {
+                    any_due = true
+                } else {
+                    match earliest_future {
+                        .Some(prev) => if r < prev { earliest_future = .Some(r) },
+                        .None => earliest_future = .Some(r),
+                    }
+                }
+            }
+        }
+        if any_due {
+            return 15u64
+        }
+        if earliest_future is .Some(r) {
+            let until = r - now_epoch
+            let candidate_i64 = until + 3
+            if candidate_i64 > 0 && candidate_i64.to_u64() < base {
+                return std.num.max(5u64, candidate_i64.to_u64())
+            }
+        }
+    }
+    base
+}

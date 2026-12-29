@@ -1,0 +1,4 @@
+Workspace {
+    toolchain: "0.0.24"
+    members: ["packages/core", "packages/cabi"]
+}
