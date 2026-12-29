@@ -244,6 +244,10 @@ test "preferences normalize, reorder, remove/re-add, and strip unsupported provi
     let re_enabled = set_provider_enabled(moved, .Codex, true)
     assert re_enabled.providers[0].enabled
 
+    let custom_icon = normalize_preferences(r#"{"providers":[{"provider":"Codex","enabled":true,"icon_style":"Custom"}]}"#)
+    assert custom_icon.providers[0].provider == .Codex
+    assert custom_icon.providers[0].icon_style == .Custom
+
     let fallback = normalize_preferences("not valid json")
     assert fallback.providers.len() == 2
     assert fallback.providers[0].provider == .Codex

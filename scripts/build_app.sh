@@ -31,7 +31,7 @@ SDK_PATH="$(xcrun --show-sdk-path)"
 SOURCES=("$ROOT"/macos/Sources/BleedBar/*.swift)
 
 swiftc \
-  -target arm64-apple-macosx14.0 \
+  -target arm64-apple-macosx15.0 \
   -sdk "$SDK_PATH" \
   -file-prefix-map "$ROOT=." \
   "${SWIFT_FLAGS[@]}" \
@@ -41,6 +41,7 @@ swiftc \
   -framework AppKit \
   -framework Foundation \
   -framework CoreGraphics \
+  -framework UniformTypeIdentifiers \
   -o "$MACOS_DIR/BleedBar"
 
 if [[ "$MODE" == "release" ]]; then

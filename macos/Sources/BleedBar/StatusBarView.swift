@@ -49,7 +49,7 @@ final class ProviderSegmentButton: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func configure(display: EvaluatedDisplay, config: ProviderConfig, chibiPack: ChibiPack, loading: Bool) {
-        let iconSize: CGFloat = config.icon_style == .chibi ? 18 : 15
+        let iconSize: CGFloat = (config.icon_style == .chibi || config.icon_style == .custom) ? 18 : 15
         iconView.image = IconAssets.shared.icon(for: provider, style: config.icon_style, pack: chibiPack, size: iconSize)
         if let widthConstraint = iconView.constraints.first(where: { $0.firstAttribute == .width }) {
             widthConstraint.constant = iconSize

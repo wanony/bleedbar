@@ -45,6 +45,7 @@ enum DisplayMode: String, Codable, Equatable {
 enum IconStyle: String, Codable, Equatable {
     case logo = "Logo"
     case chibi = "Chibi"
+    case custom = "Custom"
 }
 
 enum ChibiPack: String, Codable, CaseIterable, Equatable {

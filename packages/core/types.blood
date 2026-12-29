@@ -36,6 +36,7 @@ pub enum DisplayMode {
 pub enum IconStyle {
     Logo,
     Chibi,
+    Custom,
 }
 
 @derive(Copy, Eq, Show, std.Json)

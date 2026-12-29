@@ -1,0 +1,149 @@
+import AppKit
+import Foundation
+
+// Synthetic integration tests ONLY — never real personal account values or identities.
+enum IntegrationTests {
+    private static func expect(_ condition: Bool, _ label: String, failures: inout [String]) {
+        if !condition {
+            failures.append(label)
+        }
+    }
+
+    static func runAll() -> Int32 {
+        var failures: [String] = []
+        let bridge = BloodBridge.shared
+
+        // 1. Blood C ABI basics
+        expect(bridge.abiVersion() == 1, "abi_version == 1", failures: &failures)
+        expect(bridge.formatCountdown(now: 100, resetEpoch: 3760) == "1h1m", "countdown 1h1m", failures: &failures)
+        expect(bridge.formatCountdown(now: 100, resetEpoch: 100) == "due", "countdown due", failures: &failures)
+
+        // 2. AG normalization (synthetic, drops 3p-* and PII)
+        let agJSON = #"{"status":"SUCCESS","response":"SYNTH_DROP","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.25,"reset_time":"2026-12-28T21:39:30Z"},{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.75,"reset_time":"2027-01-03T19:22:32Z"}]},{"buckets":[{"id":"3p-5h","window":"5h","remaining_fraction":0.0}]}]}}}"#
+        let now: Int64 = 1798482152
+        if case .success(let agSnap) = bridge.normalizeAg(raw: Data(agJSON.utf8), fetchedAt: now) {
+            expect(agSnap.windows.count == 2, "ag keeps 2 gemini windows", failures: &failures)
+            expect(agSnap.windows.first?.label == "5h", "ag short window first", failures: &failures)
+            expect(agSnap.windows.first?.remaining_bps == 2500, "ag 5h bps == 2500", failures: &failures)
+
+            let compact = bridge.evaluateDisplay(snapshot: agSnap, config: .defaultConfig(.ag), now: now)
+            expect(compact.menu_text == "25% 3h16m", "ag compact text", failures: &failures)
+
+            let freshEdge = bridge.evaluateDisplay(snapshot: agSnap, config: .defaultConfig(.ag), now: now + 300)
+            expect(!freshEdge.is_stale, "300s is fresh", failures: &failures)
+            let stale = bridge.evaluateDisplay(snapshot: agSnap, config: .defaultConfig(.ag), now: now + 301)
+            expect(stale.is_stale && stale.menu_text.hasPrefix("~"), "301s is stale with ~", failures: &failures)
+
+            let resetDue = bridge.evaluateDisplay(snapshot: agSnap, config: .defaultConfig(.ag), now: 1798493970, staleAfter: 99999)
+            expect(resetDue.status == .resetPending && resetDue.needs_refresh, "reset boundary transition", failures: &failures)
+
+            let bothCfg = ProviderConfig(
+                provider: .ag, enabled: true, display_mode: .bothWindows,
+                show_short_window: true, show_weekly_window: true, show_percent: true, show_countdown: true, icon_style: .logo
+            )
+            let both = bridge.evaluateDisplay(snapshot: agSnap, config: bothCfg, now: now)
+            expect(both.menu_text == "5h 25% · 7d 75%", "ag both windows text", failures: &failures)
+        } else {
+            failures.append("ag synthetic normalization failed")
+        }
+
+        // 3. Codex normalization & PII strip
+        let cxJSON = #"{"jsonrpc":"2.0","id":2,"result":{"accountId":"SYNTH_PII","ordinaryUsageAllowed":true,"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":300,"resetsAt":1798493970},"credits":{"balance":"123.45"}}}}"#
+        if case .success(let cxSnap) = bridge.normalizeCodex(raw: Data(cxJSON.utf8), fetchedAt: now) {
+            expect(cxSnap.windows.count == 1, "codex 1 window", failures: &failures)
+            expect(cxSnap.windows.first?.remaining_bps == 6000, "codex 60% left", failures: &failures)
+            if let encoded = try? JSONEncoder().encode(cxSnap), let str = String(data: encoded, encoding: .utf8) {
+                expect(!str.contains("SYNTH_PII") && !str.contains("123.45"), "codex strips PII", failures: &failures)
+            }
+        } else {
+            failures.append("codex synthetic normalization failed")
+        }
+
+        // 4. Unsupported provider rejection
+        let badPrefs = #"{"providers":[{"provider":"claude","enabled":true},{"provider":"Ag","enabled":true,"icon_style":"Custom"}]}"#
+        let normPrefs = bridge.normalizePreferences(raw: Data(badPrefs.utf8))
+        expect(normPrefs.providers.count == 2, "prefs keeps only codex/ag", failures: &failures)
+        expect(normPrefs.providers[0].provider == .ag && normPrefs.providers[0].icon_style == .custom, "prefs preserves ag order & custom icon", failures: &failures)
+        expect(normPrefs.providers[1].provider == .codex && !normPrefs.providers[1].enabled, "prefs marks omitted codex disabled", failures: &failures)
+
+        // 5. PreferencesStore persistence, reorder, remove & re-add
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("bleedbar-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = PreferencesStore(fileURL: tmpDir.appendingPathComponent("preferences.json"))
+        let controller = QuotaController(store: store)
+        expect(controller.preferences.providers.map { $0.provider } == [.codex, .ag], "default order codex then ag", failures: &failures)
+
+        controller.moveProvider(.ag, delta: -1)
+        expect(controller.preferences.providers.map { $0.provider } == [.ag, .codex], "reordered ag before codex", failures: &failures)
+        controller.setProviderEnabled(.codex, enabled: false)
+        expect(controller.enabledProviders().map { $0.provider } == [.ag], "codex removed", failures: &failures)
+
+        let reloaded = PreferencesStore(fileURL: tmpDir.appendingPathComponent("preferences.json")).load()
+        expect(reloaded.providers.map { $0.provider } == [.ag, .codex], "order persisted", failures: &failures)
+        expect(!reloaded.providers[1].enabled, "disabled persisted", failures: &failures)
+
+        controller.setProviderEnabled(.codex, enabled: true)
+        expect(controller.enabledProviders().count == 2, "codex re-added", failures: &failures)
+
+        // 6. Custom local avatar import (in-memory synthetic 32x32 PNG -> 64x64 saved PNG)
+        let avatarDir = tmpDir.appendingPathComponent("avatars")
+        let srcPNG = tmpDir.appendingPathComponent("src.png")
+        if let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            NSColor.systemBlue.setFill()
+            NSBezierPath(rect: NSRect(x: 0, y: 0, width: 32, height: 32)).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            if let png = rep.representation(using: .png, properties: [:]) {
+                try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+                try? png.write(to: srcPNG)
+                let ok = IconAssets.shared.importCustomAvatar(from: srcPNG, for: .codex, baseDir: avatarDir)
+                expect(ok, "custom avatar import ok", failures: &failures)
+                expect(IconAssets.shared.hasCustomAvatar(for: .codex, baseDir: avatarDir), "custom avatar exists", failures: &failures)
+                let loaded = IconAssets.shared.loadCustomAvatar(provider: .codex, size: 18, baseDir: avatarDir)
+                expect(loaded != nil && loaded!.size.width == 18, "custom avatar loaded 18pt", failures: &failures)
+            } else {
+                failures.append("failed to generate synthetic png")
+            }
+        }
+
+        // 7. Optional local T3 chibi frame-0 crop check (passes gracefully if absent)
+        let packs = IconAssets.shared.availableChibiPacks()
+        if let firstPack = packs.first {
+            let chibiCx = IconAssets.shared.loadChibiFrame0(provider: .codex, pack: firstPack, size: 18)
+            let chibiAg = IconAssets.shared.loadChibiFrame0(provider: .ag, pack: firstPack, size: 18)
+            expect(chibiCx != nil && chibiAg != nil, "local t3 chibi crop works", failures: &failures)
+        }
+
+        // 8. StatusBarClusterView & PopoverViewController layout across configs
+        let cluster = StatusBarClusterView(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+        let w2 = cluster.update(controller: controller)
+        controller.setProviderEnabled(.codex, enabled: false)
+        let w1 = cluster.update(controller: controller)
+        controller.setProviderEnabled(.ag, enabled: false)
+        let w0 = cluster.update(controller: controller)
+        expect(w2 > w1 && w1 > 0 && w0 > 0, "status bar widths adapt (\(w2), \(w1), \(w0))", failures: &failures)
+
+        controller.setProviderEnabled(.codex, enabled: true)
+        controller.setProviderEnabled(.ag, enabled: true)
+        let vc = PopoverViewController(controller: controller)
+        _ = vc.view
+        vc.show(provider: .codex, settings: false)
+        expect(vc.preferredContentSize.height > 100, "detail popover sized", failures: &failures)
+        vc.show(provider: .ag, settings: true)
+        expect(vc.preferredContentSize.height > 180, "settings popover sized", failures: &failures)
+
+        if failures.isEmpty {
+            print("INTEGRATION_TESTS: OK (chibi_packs_detected=\(packs.count))")
+            return 0
+        }
+        for f in failures {
+            print("INTEGRATION_FAIL: \(f)")
+        }
+        return 1
+    }
+}

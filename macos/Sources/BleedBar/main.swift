@@ -161,6 +161,9 @@ private func runLiveCompare() -> Int32 {
 private let launchStart = CFAbsoluteTimeGetCurrent()
 private let args = CommandLine.arguments
 
+if args.contains("--test-integration") {
+    exit(IntegrationTests.runAll())
+}
 if args.contains("--probe-redacted") {
     exit(runRedactedProbe())
 }

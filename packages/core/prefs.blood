@@ -53,6 +53,7 @@ priv fn parse_icon_style_json(c: std.json.Cursor) -> IconStyle fails { std.json.
     }
     match c.as_str()? {
         "Chibi" | "chibi" => .Chibi,
+        "Custom" | "custom" => .Custom,
         _ => .Logo,
     }
 }
