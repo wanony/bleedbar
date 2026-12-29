@@ -120,11 +120,26 @@ enum IntegrationTests {
             expect(chibiCx != nil && chibiAg != nil, "local t3 chibi crop works", failures: &failures)
         }
 
-        // 8. Official app icon detection + Dark/Light resolution
+        // 8. Preserved brand logo loading (temp dir, zero CodexBar dependency) + fallback mode check
+        let brandDir = tmpDir.appendingPathComponent("provider-logos")
+        let cxBrandSrc = tmpDir.appendingPathComponent("src.png")
+        let copiedBrandURL = IconAssets.shared.preservedBrandLogoURL(for: .codex, baseDir: brandDir)
+        try? FileManager.default.createDirectory(at: brandDir, withIntermediateDirectories: true)
+        try? FileManager.default.copyItem(at: cxBrandSrc, to: copiedBrandURL)
+        expect(IconAssets.shared.hasPreservedBrandLogo(for: .codex, baseDir: brandDir), "preserved codex brand logo detected", failures: &failures)
+        let loadedBrand = IconAssets.shared.loadPreservedBrandLogo(provider: .codex, size: 16, baseDir: brandDir)
+        expect(loadedBrand != nil && loadedBrand!.size.width == 16 && !loadedBrand!.isTemplate, "preserved codex logo loaded 16pt color", failures: &failures)
+
+        IconAssets.shared.forceFallbackLogos = true
+        let fbCx = IconAssets.shared.icon(for: .codex, style: .logo, pack: .standard, size: 16, isDark: true)
+        expect(fbCx.isTemplate, "fallback logo mode returns template badge", failures: &failures)
+        IconAssets.shared.forceFallbackLogos = false
+        IconAssets.shared.invalidateCache()
+
         let darkCx = IconAssets.shared.icon(for: .codex, style: .logo, pack: .standard, size: 16, isDark: true)
         let lightCx = IconAssets.shared.icon(for: .codex, style: .logo, pack: .standard, size: 16, isDark: false)
         let darkAg = IconAssets.shared.icon(for: .ag, style: .logo, pack: .standard, size: 16, isDark: true)
-        expect(darkCx.size.width == 16 && lightCx.size.width == 16 && darkAg.size.width == 16, "official/fallback icons sized 16pt", failures: &failures)
+        expect(darkCx.size.width == 16 && lightCx.size.width == 16 && darkAg.size.width == 16, "logo icons sized 16pt", failures: &failures)
 
         // 9. StatusBarRenderer caching, hit-testing, reorder & PopoverViewController layout
         // Reset order to [codex, ag] after test 5 swapped them.
@@ -252,10 +267,12 @@ enum IntegrationTests {
             chart.displayIfNeeded()
         }
 
+        let cxPreserved = IconAssets.shared.hasPreservedBrandLogo(for: .codex)
+        let agPreserved = IconAssets.shared.hasPreservedBrandLogo(for: .ag)
         let cxInstalled = IconAssets.shared.hasInstalledAppIcon(for: .codex)
         let agInstalled = IconAssets.shared.hasInstalledAppIcon(for: .ag)
         if failures.isEmpty {
-            print("INTEGRATION_TESTS: OK (chibi_packs_detected=\(packs.count) installed_icons=codex:\(cxInstalled),ag:\(agInstalled))")
+            print("INTEGRATION_TESTS: OK (preserved_logos=codex:\(cxPreserved),ag:\(agPreserved) chibi_packs_detected=\(packs.count) installed_icons=codex:\(cxInstalled),ag:\(agInstalled))")
             return 0
         }
         for f in failures {

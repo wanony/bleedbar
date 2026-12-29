@@ -72,7 +72,7 @@ final class PopoverViewController: NSViewController {
     var onModeChange: ((Bool) -> Void)?
 
     private let rootStack = NSStackView()
-    private let popoverWidth: CGFloat = 336
+    private let popoverWidth: CGFloat = 356
 
     private lazy var sameDayFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -104,7 +104,7 @@ final class PopoverViewController: NSViewController {
         fx.state = .active
 
         rootStack.orientation = .vertical
-        rootStack.alignment = .width
+        rootStack.alignment = .leading
         rootStack.spacing = 10
         rootStack.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 12, right: 14)
         rootStack.translatesAutoresizingMaskIntoConstraints = false
@@ -195,7 +195,7 @@ final class PopoverViewController: NSViewController {
             switcher.selectedSegment = enabled.firstIndex(where: { $0.provider == selectedProvider }) ?? 0
             switcher.controlSize = .small
             switcher.segmentDistribution = .fillEqually
-            rootStack.addArrangedSubview(switcher)
+            addFullWidth(switcher)
         }
 
         let cfg = state.config(for: selectedProvider)
@@ -246,30 +246,30 @@ final class PopoverViewController: NSViewController {
         let settingsBtn = makeSymbolButton(symbol: "gearshape", fallback: "⚙", toolTip: "Settings", action: #selector(handleToggleSettings))
         header.addArrangedSubview(settingsBtn)
 
-        rootStack.addArrangedSubview(header)
-        rootStack.addArrangedSubview(makeSeparator())
+        addFullWidth(header)
+        addFullWidth(makeSeparator())
 
         if enabled.isEmpty {
-            rootStack.addArrangedSubview(makeBanner(
+            addFullWidth(makeBanner(
                 text: "No providers enabled. Open Settings to re-add Codex or Antigravity.",
                 tint: .secondaryLabelColor
             ))
         } else if let disp = disp {
             if let banner = bannerMessage(for: disp, provider: selectedProvider, loading: loading) {
-                rootStack.addArrangedSubview(makeBanner(text: banner.0, tint: banner.1))
+                addFullWidth(makeBanner(text: banner.0, tint: banner.1))
             }
 
             for w in disp.windows {
-                rootStack.addArrangedSubview(makeWindowCard(window: w, isExhausted: disp.is_exhausted && !disp.is_stale))
+                addFullWidth(makeWindowCard(window: w, isExhausted: disp.is_exhausted && !disp.is_stale))
             }
 
             if state.preferences.show_weekly_pace_chart,
                let forecast = state.forecasts[selectedProvider] {
-                rootStack.addArrangedSubview(makePaceChartSection(forecast: forecast, nowEpoch: state.nowEpoch))
+                addFullWidth(makePaceChartSection(forecast: forecast, nowEpoch: state.nowEpoch))
             }
         }
 
-        rootStack.addArrangedSubview(makeSeparator())
+        addFullWidth(makeSeparator())
 
         // Footer
         let footer = NSStackView()
@@ -297,7 +297,7 @@ final class PopoverViewController: NSViewController {
         let quitBtn = makeTextButton("Quit", action: #selector(handleQuit))
         footer.addArrangedSubview(quitBtn)
 
-        rootStack.addArrangedSubview(footer)
+        addFullWidth(footer)
     }
 
     private func makeWindowCard(window: EvaluatedWindow, isExhausted: Bool) -> NSView {
@@ -309,7 +309,7 @@ final class PopoverViewController: NSViewController {
 
         let stack = NSStackView()
         stack.orientation = .vertical
-        stack.alignment = .width
+        stack.alignment = .leading
         stack.spacing = 6
         stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -338,9 +338,10 @@ final class PopoverViewController: NSViewController {
         pctLbl.font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         pctLbl.textColor = window.remaining_percent == 0 ? .systemRed : .labelColor
         topRow.addArrangedSubview(pctLbl)
-        stack.addArrangedSubview(topRow)
+        addFullWidth(topRow, to: stack, inset: 20)
 
-        stack.addArrangedSubview(QuotaBarView(percent: window.remaining_percent, isExhausted: isExhausted || window.remaining_percent == 0))
+        let bar = QuotaBarView(percent: window.remaining_percent, isExhausted: isExhausted || window.remaining_percent == 0)
+        addFullWidth(bar, to: stack, inset: 20)
 
         let bottomRow = NSStackView()
         bottomRow.orientation = .horizontal
@@ -368,7 +369,7 @@ final class PopoverViewController: NSViewController {
             bottomRow.addArrangedSubview(timeLbl)
         }
 
-        stack.addArrangedSubview(bottomRow)
+        addFullWidth(bottomRow, to: stack, inset: 20)
         return card
     }
 
@@ -388,18 +389,18 @@ final class PopoverViewController: NSViewController {
         title.setContentHuggingPriority(.defaultLow, for: .horizontal)
         header.addArrangedSubview(title)
 
-        rootStack.addArrangedSubview(header)
-        rootStack.addArrangedSubview(makeSeparator())
+        addFullWidth(header)
+        addFullWidth(makeSeparator())
 
         let sectionLbl = NSTextField(labelWithString: "PROVIDERS & DISPLAY")
         sectionLbl.font = NSFont.systemFont(ofSize: 10, weight: .semibold)
         sectionLbl.textColor = .secondaryLabelColor
-        rootStack.addArrangedSubview(sectionLbl)
+        addFullWidth(sectionLbl)
 
         let availablePacks = IconAssets.shared.availableChibiPacks()
 
         for (index, cfg) in state.preferences.providers.enumerated() {
-            rootStack.addArrangedSubview(makeProviderSettingsCard(
+            addFullWidth(makeProviderSettingsCard(
                 cfg: cfg,
                 index: index,
                 total: state.preferences.providers.count,
@@ -431,13 +432,13 @@ final class PopoverViewController: NSViewController {
             }
             seg.selectedSegment = packs.firstIndex(of: state.preferences.chibi_pack) ?? 0
             packRow.addArrangedSubview(seg)
-            rootStack.addArrangedSubview(packRow)
+            addFullWidth(packRow)
         } else {
             let note = NSTextField(labelWithString: "Optional T3 chibi sprites not found on this Mac — use Logo or Choose Image…")
             note.font = NSFont.systemFont(ofSize: 10)
             note.textColor = .tertiaryLabelColor
             note.lineBreakMode = .byWordWrapping
-            rootStack.addArrangedSubview(note)
+            addFullWidth(note)
         }
 
         let refreshRow = NSStackView()
@@ -460,7 +461,7 @@ final class PopoverViewController: NSViewController {
         intSeg.controlSize = .small
         intSeg.selectedSegment = intervals.firstIndex(of: state.preferences.refresh_interval_secs) ?? 1
         refreshRow.addArrangedSubview(intSeg)
-        rootStack.addArrangedSubview(refreshRow)
+        addFullWidth(refreshRow)
 
         let chartToggle = NSButton(
             checkboxWithTitle: "Show weekly pace chart in popover",
@@ -470,9 +471,9 @@ final class PopoverViewController: NSViewController {
         chartToggle.controlSize = .small
         chartToggle.font = NSFont.systemFont(ofSize: 11)
         chartToggle.state = state.preferences.show_weekly_pace_chart ? .on : .off
-        rootStack.addArrangedSubview(chartToggle)
+        addFullWidth(chartToggle)
 
-        rootStack.addArrangedSubview(makeSeparator())
+        addFullWidth(makeSeparator())
 
         let foot = NSStackView()
         foot.orientation = .horizontal
@@ -485,7 +486,7 @@ final class PopoverViewController: NSViewController {
         foot.addArrangedSubview(ver)
 
         foot.addArrangedSubview(makeTextButton("Quit", action: #selector(handleQuit)))
-        rootStack.addArrangedSubview(foot)
+        addFullWidth(foot)
     }
 
     private func makeProviderSettingsCard(cfg: ProviderConfig, index: Int, total: Int, chibiAvailable: Bool) -> NSView {
@@ -497,7 +498,7 @@ final class PopoverViewController: NSViewController {
 
         let stack = NSStackView()
         stack.orientation = .vertical
-        stack.alignment = .width
+        stack.alignment = .leading
         stack.spacing = 7
         stack.edgeInsets = NSEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -539,9 +540,7 @@ final class PopoverViewController: NSViewController {
         downBtn.setAccessibilityLabel("Move \(cfg.provider.displayName) right")
         top.addArrangedSubview(downBtn)
 
-        stack.addArrangedSubview(top)
-
-        // Display mode row
+        addFullWidth(top, to: stack, inset: 20)
         let modeRow = NSStackView()
         modeRow.orientation = .horizontal
         modeRow.alignment = .centerY
@@ -565,7 +564,7 @@ final class PopoverViewController: NSViewController {
         case .custom: modeSeg.selectedSegment = 2
         }
         modeRow.addArrangedSubview(modeSeg)
-        stack.addArrangedSubview(modeRow)
+        addFullWidth(modeRow, to: stack, inset: 20)
 
         if cfg.display_mode == .custom {
             let fields = NSStackView()
@@ -618,7 +617,7 @@ final class PopoverViewController: NSViewController {
         chooseBtn.tag = tag
         iconRow.addArrangedSubview(chooseBtn)
 
-        stack.addArrangedSubview(iconRow)
+        addFullWidth(iconRow, to: stack, inset: 20)
         return card
     }
 
@@ -749,15 +748,16 @@ final class PopoverViewController: NSViewController {
     private func makePaceChartSection(forecast: WeeklyPaceForecast, nowEpoch: Int64) -> NSView {
         let wrap = NSStackView()
         wrap.orientation = .vertical
-        wrap.alignment = .width
+        wrap.alignment = .leading
         wrap.spacing = 4
 
         let header = NSTextField(labelWithString: "Weekly Pace (local history)")
         header.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
         header.textColor = .secondaryLabelColor
-        wrap.addArrangedSubview(header)
+        addFullWidth(header, to: wrap, inset: 0)
 
-        wrap.addArrangedSubview(WeeklyPaceChartView(forecast: forecast, nowEpoch: nowEpoch))
+        let chart = WeeklyPaceChartView(forecast: forecast, nowEpoch: nowEpoch)
+        addFullWidth(chart, to: wrap, inset: 0)
 
         let ratePct = Double(forecast.burn_bps_per_hour) / 100.0
         let captionText: String
@@ -780,8 +780,15 @@ final class PopoverViewController: NSViewController {
         let caption = NSTextField(wrappingLabelWithString: captionText)
         caption.font = NSFont.systemFont(ofSize: 10)
         caption.textColor = forecast.kind == .projectedHit ? .systemOrange : .tertiaryLabelColor
-        wrap.addArrangedSubview(caption)
+        addFullWidth(caption, to: wrap, inset: 0)
         return wrap
+    }
+
+    private func addFullWidth(_ child: NSView, to stack: NSStackView? = nil, inset: CGFloat = 28) {
+        let target = stack ?? rootStack
+        child.translatesAutoresizingMaskIntoConstraints = false
+        target.addArrangedSubview(child)
+        child.widthAnchor.constraint(equalTo: target.widthAnchor, constant: -inset).isActive = true
     }
 
     // MARK: - Helpers

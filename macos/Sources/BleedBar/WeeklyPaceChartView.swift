@@ -24,7 +24,7 @@ final class WeeklyPaceChartView: NSView {
         NSColor.labelColor.withAlphaComponent(0.04).setFill()
         bgPath.fill()
 
-        let plot = NSRect(x: 28, y: 18, width: max(10, bounds.width - 38), height: max(10, bounds.height - 28))
+        let plot = NSRect(x: 34, y: 18, width: max(10, bounds.width - 44), height: max(10, bounds.height - 28))
         let startTs = forecast.week_start_epoch
         let endTs = max(startTs + 1, forecast.reset_epoch)
         let totalSpan = Double(endTs - startTs)

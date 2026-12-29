@@ -2,18 +2,72 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// Icons are loaded dynamically at runtime from locally installed official app bundles
-// (Codex/ChatGPT and Antigravity) or user-selected local files. No third-party brand
-// artwork, mascot sprites, or personal avatars are bundled in this repository or release.
+// Icons are loaded dynamically at runtime from user-local files:
+// 1. Preserved provider brand logos in ~/Library/Application Support/BleedBar/provider-logos/
+//    (one-time local copy of Codex & Antigravity icons from CodexBar if present, zero ongoing dependency).
+// 2. Installed official app bundle icons via NSWorkspace when preserved logos are absent.
+// 3. Built-in minimal monochrome template badges when neither local source exists.
+// No third-party trademarks, mascot sprites, or personal avatars are bundled in this repo or release.
 // BleedBar is an unofficial tool not affiliated with or endorsed by OpenAI or Google.
 final class IconAssets {
     static let shared = IconAssets()
 
     private var cache: [String: NSImage] = [:]
     private let lock = NSLock()
+    private var didAttemptBrandImport = false
     private(set) var customAvatarRevision: UInt64 = 0
+    var forceFallbackLogos: Bool = false
 
     private init() {}
+
+    func defaultProviderLogosDirectory() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return appSupport.appendingPathComponent("BleedBar/provider-logos", isDirectory: true)
+    }
+
+    func preservedBrandLogoURL(for provider: ProviderId, baseDir: URL? = nil) -> URL {
+        let dir = baseDir ?? defaultProviderLogosDirectory()
+        let fileName = provider == .codex ? "Brand-ProviderIcon-codex.png" : "Brand-ProviderIcon-antigravity.png"
+        return dir.appendingPathComponent(fileName)
+    }
+
+    func hasPreservedBrandLogo(for provider: ProviderId, baseDir: URL? = nil) -> Bool {
+        FileManager.default.isReadableFile(atPath: preservedBrandLogoURL(for: provider, baseDir: baseDir).path)
+    }
+
+    func importPreservedBrandLogosFromCodexBarIfNeeded(destDir: URL? = nil) {
+        if destDir == nil {
+            lock.lock()
+            let already = didAttemptBrandImport
+            didAttemptBrandImport = true
+            lock.unlock()
+            if already { return }
+        }
+        let fm = FileManager.default
+        let sourceDir = URL(fileURLWithPath: "/Applications/CodexBar.app/Contents/Resources/CodexBar_CodexBar.bundle/Contents/Resources")
+        guard fm.fileExists(atPath: sourceDir.path) else { return }
+
+        for provider in ProviderId.allCases {
+            let dest = preservedBrandLogoURL(for: provider, baseDir: destDir)
+            if fm.isReadableFile(atPath: dest.path) { continue }
+            let src = sourceDir.appendingPathComponent(dest.lastPathComponent)
+            guard fm.isReadableFile(atPath: src.path) else { continue }
+            do {
+                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: src, to: dest)
+            } catch {
+                // Non-fatal: falls back to installed app icon or minimal template mark.
+            }
+        }
+    }
+
+    func loadPreservedBrandLogo(provider: ProviderId, size: CGFloat, baseDir: URL? = nil) -> NSImage? {
+        let url = preservedBrandLogoURL(for: provider, baseDir: baseDir)
+        guard let cg = loadCGImage(from: url) else { return nil }
+        let trimmed = trimTransparentPadding(cgImage: cg, insetRatio: 0.05)
+        return makeRetinaImage(cg: trimmed, pointSize: size, circularClip: false, isTemplate: false)
+    }
 
     func defaultAvatarsDirectory() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -99,7 +153,8 @@ final class IconAssets {
 
     func icon(for provider: ProviderId, style: IconStyle, pack: ChibiPack, size: CGFloat, isDark: Bool = true) -> NSImage {
         let themeTag = isDark ? "dark" : "light"
-        let key = "\(provider.rawValue)-\(style.rawValue)-\(pack.rawValue)-\(Int((size * 2).rounded()))-\(themeTag)"
+        let fbTag = forceFallbackLogos ? "fb" : "rt"
+        let key = "\(provider.rawValue)-\(style.rawValue)-\(pack.rawValue)-\(Int((size * 2).rounded()))-\(themeTag)-\(fbTag)"
         lock.lock()
         if let cached = cache[key] {
             lock.unlock()
@@ -112,8 +167,15 @@ final class IconAssets {
             img = custom
         } else if style == .chibi, let chibi = loadChibiFrame0(provider: provider, pack: pack, size: size) {
             img = chibi
-        } else if let official = loadInstalledOfficialIcon(provider: provider, size: size, isDark: isDark) {
-            img = official
+        } else if !forceFallbackLogos {
+            importPreservedBrandLogosFromCodexBarIfNeeded()
+            if let brand = loadPreservedBrandLogo(provider: provider, size: size) {
+                img = brand
+            } else if let official = loadInstalledOfficialIcon(provider: provider, size: size, isDark: isDark) {
+                img = official
+            } else {
+                img = drawMinimalFallbackBadge(provider: provider, size: size)
+            }
         } else {
             img = drawMinimalFallbackBadge(provider: provider, size: size)
         }
@@ -336,7 +398,7 @@ final class IconAssets {
         guard let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
         NSGraphicsContext.current = nsCtx
         let cgCtx = nsCtx.cgContext
-        cgCtx.scaleBy(x: scale, y: scale)
+        // NSGraphicsContext(bitmapImageRep:) already maps logical `rep.size` to backing pixels.
         cgCtx.clear(CGRect(x: 0, y: 0, width: pointSize, height: pointSize))
         cgCtx.interpolationQuality = .high
         let dest = CGRect(x: 0, y: 0, width: pointSize, height: pointSize)

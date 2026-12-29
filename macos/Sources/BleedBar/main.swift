@@ -161,6 +161,11 @@ private func runLiveCompare() -> Int32 {
 private let launchStart = CFAbsoluteTimeGetCurrent()
 private let args = CommandLine.arguments
 
+if let idx = args.firstIndex(of: "--render-preview"), idx + 1 < args.count {
+    let outURL = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
+    let useFallback = args.contains("--fallback-logos")
+    exit(PreviewRenderer.render(to: outURL, fallbackLogos: useFallback))
+}
 if args.contains("--test-integration") {
     exit(IntegrationTests.runAll())
 }

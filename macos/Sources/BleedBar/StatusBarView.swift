@@ -261,7 +261,7 @@ final class StatusBarRenderer {
         defer { NSGraphicsContext.restoreGraphicsState() }
         if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
             NSGraphicsContext.current = ctx
-            ctx.cgContext.scaleBy(x: scale, y: scale)
+            // NSGraphicsContext(bitmapImageRep:) already maps logical `rep.size` to backing pixels.
             ctx.cgContext.clear(CGRect(x: 0, y: 0, width: width, height: height))
             ctx.imageInterpolation = .high
             drawBody()
