@@ -67,6 +67,13 @@ enum CLILocator {
         lock.unlock()
     }
 
+    static func activeProcessCount() -> Int {
+        lock.lock()
+        let count = activeProcesses.values.filter { $0.isRunning }.count
+        lock.unlock()
+        return count
+    }
+
     static func terminateAllActive() {
         lock.lock()
         let procs = Array(activeProcesses.values)

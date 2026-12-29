@@ -66,6 +66,10 @@ final class PopoverViewController: NSViewController {
     private let controller: QuotaController
     private var selectedProvider: ProviderId = .codex
     private var showSettings = false
+    private var lastRenderFingerprint: String = ""
+    private var renderedState: UIStateSnapshot
+    private(set) var rebuildCount: UInt64 = 0
+    var onModeChange: ((Bool) -> Void)?
 
     private let rootStack = NSStackView()
     private let popoverWidth: CGFloat = 336
@@ -86,6 +90,7 @@ final class PopoverViewController: NSViewController {
 
     init(controller: QuotaController) {
         self.controller = controller
+        self.renderedState = controller.uiState
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -114,28 +119,58 @@ final class PopoverViewController: NSViewController {
         ])
 
         view = fx
-        rebuild()
+        apply(state: controller.uiState, force: true)
     }
 
-    func show(provider: ProviderId, settings: Bool) {
+    func show(provider: ProviderId, settings: Bool, state: UIStateSnapshot? = nil) {
         selectedProvider = provider
         showSettings = settings
         if isViewLoaded {
-            rebuild()
+            apply(state: state ?? controller.uiState, force: true)
         }
     }
 
-    func rebuild() {
+    func apply(state: UIStateSnapshot, force: Bool = false) {
         guard isViewLoaded else { return }
+        let fp = renderFingerprint(state: state)
+        if !force && fp == lastRenderFingerprint {
+            return
+        }
+        lastRenderFingerprint = fp
+        renderedState = state
+        rebuildCount &+= 1
+        rebuild(state: state)
+    }
+
+    private func renderFingerprint(state: UIStateSnapshot) -> String {
+        let isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if showSettings {
+            let packs = IconAssets.shared.availableChibiPacks().map { $0.rawValue }.joined(separator: ",")
+            let customFlags = ProviderId.allCases.map {
+                "\($0.rawValue):\(IconAssets.shared.hasCustomAvatar(for: $0) ? 1 : 0)"
+            }.joined(separator: ",")
+            // Intentionally excludes evaluated/last_sync_age/nowEpoch so timer ticks never tear down Settings controls.
+            return "settings|\(isDark ? "D" : "L")|\(state.preferences)|\(state.customAvatarRevision)|\(packs)|\(customFlags)"
+        }
+        let enabled = state.enabledProviders()
+        let activeProvider = enabled.contains(where: { $0.provider == selectedProvider }) ? selectedProvider : (enabled.first?.provider ?? selectedProvider)
+        let d = state.evaluated[activeProvider]
+        let loading = state.inFlight.contains(activeProvider) ? "1" : "0"
+        let cfg = state.config(for: activeProvider)
+        let forecast = state.forecasts[activeProvider]
+        return "detail|\(isDark ? "D" : "L")|\(activeProvider.rawValue)|\(enabled.map { $0.provider.rawValue })|\(cfg)|\(state.preferences.chibi_pack.rawValue)|\(state.preferences.show_weekly_pace_chart)|\(state.customAvatarRevision)|\(loading)|\(String(describing: d))|\(String(describing: forecast))"
+    }
+
+    private func rebuild(state: UIStateSnapshot) {
         for v in rootStack.arrangedSubviews {
             rootStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
 
         if showSettings {
-            buildSettingsView()
+            buildSettingsView(state: state)
         } else {
-            buildDetailView()
+            buildDetailView(state: state)
         }
 
         view.layoutSubtreeIfNeeded()
@@ -144,8 +179,8 @@ final class PopoverViewController: NSViewController {
 
     // MARK: - Detail Mode
 
-    private func buildDetailView() {
-        let enabled = controller.enabledProviders()
+    private func buildDetailView(state: UIStateSnapshot) {
+        let enabled = state.enabledProviders()
         if !enabled.isEmpty && !enabled.contains(where: { $0.provider == selectedProvider }) {
             selectedProvider = enabled[0].provider
         }
@@ -163,9 +198,9 @@ final class PopoverViewController: NSViewController {
             rootStack.addArrangedSubview(switcher)
         }
 
-        let cfg = controller.config(for: selectedProvider)
-        let disp = controller.evaluated[selectedProvider]
-        let loading = controller.inFlight.contains(selectedProvider)
+        let cfg = state.config(for: selectedProvider)
+        let disp = state.evaluated[selectedProvider]
+        let loading = state.inFlight.contains(selectedProvider)
 
         // Header row
         let header = NSStackView()
@@ -178,7 +213,7 @@ final class PopoverViewController: NSViewController {
         iconView.image = IconAssets.shared.icon(
             for: selectedProvider,
             style: cfg.icon_style,
-            pack: controller.preferences.chibi_pack,
+            pack: state.preferences.chibi_pack,
             size: 28,
             isDark: isDark
         )
@@ -228,9 +263,9 @@ final class PopoverViewController: NSViewController {
                 rootStack.addArrangedSubview(makeWindowCard(window: w, isExhausted: disp.is_exhausted && !disp.is_stale))
             }
 
-            if controller.preferences.show_weekly_pace_chart,
-               let forecast = controller.weeklyForecast(for: selectedProvider) {
-                rootStack.addArrangedSubview(makePaceChartSection(forecast: forecast))
+            if state.preferences.show_weekly_pace_chart,
+               let forecast = state.forecasts[selectedProvider] {
+                rootStack.addArrangedSubview(makePaceChartSection(forecast: forecast, nowEpoch: state.nowEpoch))
             }
         }
 
@@ -339,7 +374,7 @@ final class PopoverViewController: NSViewController {
 
     // MARK: - Settings Mode
 
-    private func buildSettingsView() {
+    private func buildSettingsView(state: UIStateSnapshot) {
         let header = NSStackView()
         header.orientation = .horizontal
         header.alignment = .centerY
@@ -363,11 +398,11 @@ final class PopoverViewController: NSViewController {
 
         let availablePacks = IconAssets.shared.availableChibiPacks()
 
-        for (index, cfg) in controller.preferences.providers.enumerated() {
+        for (index, cfg) in state.preferences.providers.enumerated() {
             rootStack.addArrangedSubview(makeProviderSettingsCard(
                 cfg: cfg,
                 index: index,
-                total: controller.preferences.providers.count,
+                total: state.preferences.providers.count,
                 chibiAvailable: !availablePacks.isEmpty
             ))
         }
@@ -394,7 +429,7 @@ final class PopoverViewController: NSViewController {
             for (i, pack) in packs.enumerated() {
                 seg.setEnabled(availablePacks.contains(pack), forSegment: i)
             }
-            seg.selectedSegment = packs.firstIndex(of: controller.preferences.chibi_pack) ?? 0
+            seg.selectedSegment = packs.firstIndex(of: state.preferences.chibi_pack) ?? 0
             packRow.addArrangedSubview(seg)
             rootStack.addArrangedSubview(packRow)
         } else {
@@ -423,7 +458,7 @@ final class PopoverViewController: NSViewController {
             action: #selector(handleRefreshIntervalChanged(_:))
         )
         intSeg.controlSize = .small
-        intSeg.selectedSegment = intervals.firstIndex(of: controller.preferences.refresh_interval_secs) ?? 1
+        intSeg.selectedSegment = intervals.firstIndex(of: state.preferences.refresh_interval_secs) ?? 1
         refreshRow.addArrangedSubview(intSeg)
         rootStack.addArrangedSubview(refreshRow)
 
@@ -434,7 +469,7 @@ final class PopoverViewController: NSViewController {
         )
         chartToggle.controlSize = .small
         chartToggle.font = NSFont.systemFont(ofSize: 11)
-        chartToggle.state = controller.preferences.show_weekly_pace_chart ? .on : .off
+        chartToggle.state = state.preferences.show_weekly_pace_chart ? .on : .off
         rootStack.addArrangedSubview(chartToggle)
 
         rootStack.addArrangedSubview(makeSeparator())
@@ -590,25 +625,27 @@ final class PopoverViewController: NSViewController {
     // MARK: - Actions
 
     @objc private func handleProviderTabChanged(_ sender: NSSegmentedControl) {
-        let enabled = controller.enabledProviders()
+        let enabled = renderedState.enabledProviders()
         guard sender.selectedSegment >= 0 && sender.selectedSegment < enabled.count else { return }
         selectedProvider = enabled[sender.selectedSegment].provider
-        rebuild()
+        apply(state: controller.uiState, force: true)
     }
 
     @objc private func handleRefreshProvider() {
         controller.refreshProvider(selectedProvider)
-        rebuild()
+        apply(state: controller.uiState, force: false)
     }
 
     @objc private func handleToggleSettings() {
         showSettings = true
-        rebuild()
+        onModeChange?(true)
+        apply(state: controller.uiState, force: true)
     }
 
     @objc private func handleBackToDetail() {
         showSettings = false
-        rebuild()
+        onModeChange?(false)
+        apply(state: controller.uiState, force: true)
     }
 
     @objc private func handleQuit() {
@@ -617,17 +654,17 @@ final class PopoverViewController: NSViewController {
 
     @objc private func handleToggleProvider(_ sender: NSButton) {
         controller.setProviderEnabled(providerFromTag(sender.tag), enabled: sender.state == .on)
-        rebuild()
+        apply(state: controller.uiState, force: false)
     }
 
     @objc private func handleMoveUp(_ sender: NSButton) {
         controller.moveProvider(providerFromTag(sender.tag), delta: -1)
-        rebuild()
+        apply(state: controller.uiState, force: false)
     }
 
     @objc private func handleMoveDown(_ sender: NSButton) {
         controller.moveProvider(providerFromTag(sender.tag), delta: 1)
-        rebuild()
+        apply(state: controller.uiState, force: false)
     }
 
     @objc private func handleDisplayModeChanged(_ sender: NSSegmentedControl) {
@@ -638,7 +675,7 @@ final class PopoverViewController: NSViewController {
         default: mode = .compact
         }
         controller.updateProviderConfig(providerFromTag(sender.tag)) { $0.display_mode = mode }
-        rebuild()
+        apply(state: controller.uiState, force: false)
     }
 
     @objc private func handleToggleShortWindow(_ sender: NSButton) {
@@ -665,7 +702,7 @@ final class PopoverViewController: NSViewController {
         default: style = .logo
         }
         controller.updateProviderConfig(providerFromTag(sender.tag)) { $0.icon_style = style }
-        rebuild()
+        apply(state: controller.uiState, force: false)
     }
 
     @objc private func handleChooseCustomImage(_ sender: NSButton) {
@@ -681,7 +718,7 @@ final class PopoverViewController: NSViewController {
         if panel.runModal() == .OK, let url = panel.url {
             if IconAssets.shared.importCustomAvatar(from: url, for: provider) {
                 controller.updateProviderConfig(provider) { $0.icon_style = .custom }
-                rebuild()
+                apply(state: controller.uiState, force: false)
             }
         }
     }
@@ -692,7 +729,7 @@ final class PopoverViewController: NSViewController {
         var next = controller.preferences
         next.chibi_pack = packs[sender.selectedSegment]
         controller.updatePreferences(next)
-        rebuild()
+        apply(state: controller.uiState, force: false)
     }
 
     @objc private func handleRefreshIntervalChanged(_ sender: NSSegmentedControl) {
@@ -709,7 +746,7 @@ final class PopoverViewController: NSViewController {
         controller.updatePreferences(next)
     }
 
-    private func makePaceChartSection(forecast: WeeklyPaceForecast) -> NSView {
+    private func makePaceChartSection(forecast: WeeklyPaceForecast, nowEpoch: Int64) -> NSView {
         let wrap = NSStackView()
         wrap.orientation = .vertical
         wrap.alignment = .width
@@ -720,8 +757,7 @@ final class PopoverViewController: NSViewController {
         header.textColor = .secondaryLabelColor
         wrap.addArrangedSubview(header)
 
-        let now = Int64(Date().timeIntervalSince1970)
-        wrap.addArrangedSubview(WeeklyPaceChartView(forecast: forecast, nowEpoch: now))
+        wrap.addArrangedSubview(WeeklyPaceChartView(forecast: forecast, nowEpoch: nowEpoch))
 
         let ratePct = Double(forecast.burn_bps_per_hour) / 100.0
         let captionText: String

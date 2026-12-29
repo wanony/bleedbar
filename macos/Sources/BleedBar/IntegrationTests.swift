@@ -135,11 +135,11 @@ enum IntegrationTests {
         let darkAppearance = NSAppearance(named: .darkAqua) ?? .currentDrawing()
         let lightAppearance = NSAppearance(named: .aqua) ?? .currentDrawing()
 
-        let r2 = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        let r2 = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
         expect(r2 != nil && r2!.segments.count == 2, "initial 2-provider render", failures: &failures)
-        let cached = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        let cached = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
         expect(cached == nil, "unchanged state hits render cache (0 CPU)", failures: &failures)
-        let reLight = renderer.renderIfNeeded(controller: controller, appearance: lightAppearance, force: false)
+        let reLight = renderer.renderIfNeeded(state: controller.uiState, appearance: lightAppearance, force: false)
         expect(reLight != nil, "appearance change invalidates cache", failures: &failures)
 
         if let seg0 = reLight?.segments.first, let seg1 = reLight?.segments.last {
@@ -148,16 +148,16 @@ enum IntegrationTests {
         }
 
         controller.moveProvider(.ag, delta: -1)
-        let reordered = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        let reordered = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
         expect(reordered?.segments.first?.provider == .ag && reordered?.segments.last?.provider == .codex, "reorder reflected in renderer", failures: &failures)
         controller.moveProvider(.ag, delta: 1)
 
         let w2 = r2?.width ?? 0
         controller.setProviderEnabled(.codex, enabled: false)
-        let r1 = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        let r1 = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
         let w1 = r1?.width ?? 0
         controller.setProviderEnabled(.ag, enabled: false)
-        let r0 = renderer.renderIfNeeded(controller: controller, appearance: darkAppearance, force: false)
+        let r0 = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
         let w0 = r0?.width ?? 0
         expect(w2 > w1 && w1 > 0 && w0 > 0, "status bar widths adapt (\(w2), \(w1), \(w0))", failures: &failures)
 
@@ -165,10 +165,66 @@ enum IntegrationTests {
         controller.setProviderEnabled(.ag, enabled: true)
         let vc = PopoverViewController(controller: controller)
         _ = vc.view
-        vc.show(provider: .codex, settings: false)
+        vc.show(provider: .codex, settings: false, state: controller.uiState)
         expect(vc.preferredContentSize.height > 100, "detail popover sized", failures: &failures)
-        vc.show(provider: .ag, settings: true)
+        vc.show(provider: .ag, settings: true, state: controller.uiState)
         expect(vc.preferredContentSize.height > 180, "settings popover sized", failures: &failures)
+
+        // 9b. Appearance redraw-loop guard, Settings stability & tick cadence regression checks
+        let guardChecker = AppearanceChangeGuard()
+        let loopRenderer = StatusBarRenderer()
+        let baseState = controller.uiState
+        for _ in 0..<50 {
+            if guardChecker.shouldRedraw(isDark: true) {
+                _ = loopRenderer.renderIfNeeded(state: baseState, appearance: darkAppearance, force: false)
+            }
+        }
+        expect(guardChecker.notificationsSeen == 50 && guardChecker.redrawsTriggered == 1 && loopRenderer.renderCount == 1, "50 same-appearance notifications render once", failures: &failures)
+        for _ in 0..<10 {
+            if guardChecker.shouldRedraw(isDark: false) {
+                _ = loopRenderer.renderIfNeeded(state: baseState, appearance: lightAppearance, force: false)
+            }
+        }
+        expect(guardChecker.redrawsTriggered == 2 && loopRenderer.renderCount == 2, "light toggle renders once", failures: &failures)
+        if guardChecker.shouldRedraw(isDark: true) {
+            _ = loopRenderer.renderIfNeeded(state: baseState, appearance: darkAppearance, force: false)
+        }
+        expect(guardChecker.redrawsTriggered == 3 && loopRenderer.renderCount == 3, "dark toggle renders once", failures: &failures)
+
+        let rebuildsBefore = vc.rebuildCount
+        for tick in 1...5 {
+            var fakeEval = baseState.evaluated
+            if let old = fakeEval[.ag] {
+                fakeEval[.ag] = EvaluatedDisplay(
+                    provider: old.provider, status: old.status, menu_text: old.menu_text,
+                    accessibility_value: old.accessibility_value, is_stale: old.is_stale,
+                    is_exhausted: old.is_exhausted, needs_refresh: old.needs_refresh,
+                    has_subminute_countdown: old.has_subminute_countdown,
+                    last_sync_age: "\(tick)s ago", reason: old.reason, windows: old.windows
+                )
+            }
+            let tickState = UIStateSnapshot(
+                preferences: baseState.preferences, evaluated: fakeEval,
+                inFlight: baseState.inFlight, forecasts: baseState.forecasts,
+                customAvatarRevision: baseState.customAvatarRevision,
+                nowEpoch: baseState.nowEpoch + Int64(tick)
+            )
+            vc.apply(state: tickState, force: false)
+        }
+        expect(vc.rebuildCount == rebuildsBefore, "timer ticks do not rebuild Settings view", failures: &failures)
+        controller.stop()
+        let cleanupDeadline = Date().addingTimeInterval(2.0)
+        while CLILocator.activeProcessCount() > 0 && Date() < cleanupDeadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        expect(CLILocator.activeProcessCount() == 0, "no leaked helper processes", failures: &failures)
+        controller.setPopoverMode(visible: false, showingSettings: false)
+        expect(controller.currentTickInterval == 30.0, "closed popover uses 30s tick", failures: &failures)
+        controller.setPopoverMode(visible: true, showingSettings: true)
+        expect(controller.currentTickInterval == 30.0, "settings popover keeps 30s tick", failures: &failures)
+        controller.setPopoverMode(visible: true, showingSettings: false)
+        expect(controller.currentTickInterval == 1.0, "detail popover uses 1s tick", failures: &failures)
+        controller.setPopoverMode(visible: false, showingSettings: false)
 
         // 10. Weekly history persistence, forecast states, and WeeklyPaceChartView rendering
         let reset: Int64 = 1800000000

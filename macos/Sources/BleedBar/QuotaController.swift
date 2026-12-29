@@ -1,6 +1,23 @@
 import AppKit
 import Foundation
 
+struct UIStateSnapshot: Equatable {
+    let preferences: Preferences
+    let evaluated: [ProviderId: EvaluatedDisplay]
+    let inFlight: Set<ProviderId>
+    let forecasts: [ProviderId: WeeklyPaceForecast]
+    let customAvatarRevision: UInt64
+    let nowEpoch: Int64
+
+    func enabledProviders() -> [ProviderConfig] {
+        preferences.providers.filter { $0.enabled }
+    }
+
+    func config(for provider: ProviderId) -> ProviderConfig {
+        preferences.providers.first(where: { $0.provider == provider }) ?? .defaultConfig(provider)
+    }
+}
+
 final class QuotaController {
     let store: PreferencesStore
     let historyStore: WeeklyHistoryStore
@@ -9,13 +26,16 @@ final class QuotaController {
     private(set) var evaluated: [ProviderId: EvaluatedDisplay] = [:]
     private(set) var inFlight: Set<ProviderId> = []
     private(set) var lastLatencyMs: [ProviderId: Double] = [:]
+    private(set) var uiState: UIStateSnapshot
 
-    var onUpdate: (() -> Void)?
+    var currentTickInterval: TimeInterval { tickTimer?.timeInterval ?? 0 }
+    var onUpdate: ((UIStateSnapshot) -> Void)?
 
     private var consecutiveFailures: [ProviderId: UInt32] = [:]
     private var nextFetchAt: [ProviderId: Int64] = [:]
     private var tickTimer: Timer?
     private var popoverVisible = false
+    private var popoverShowingSettings = false
     private var isSleeping = false
     private var observers: [NSObjectProtocol] = []
     private var firstLiveRenderCallback: (() -> Void)?
@@ -29,8 +49,17 @@ final class QuotaController {
     ) {
         self.store = store
         self.historyStore = historyStore
-        self.preferences = store.load()
+        let loaded = store.load()
+        self.preferences = loaded
         self.firstLiveRenderCallback = onFirstLiveRender
+        self.uiState = UIStateSnapshot(
+            preferences: loaded,
+            evaluated: [:],
+            inFlight: [],
+            forecasts: [:],
+            customAvatarRevision: IconAssets.shared.customAvatarRevision,
+            nowEpoch: 0
+        )
         recomputeAll(now: currentEpoch())
     }
 
@@ -70,10 +99,15 @@ final class QuotaController {
     }
 
     func setPopoverVisible(_ visible: Bool) {
+        setPopoverMode(visible: visible, showingSettings: visible ? popoverShowingSettings : false)
+    }
+
+    func setPopoverMode(visible: Bool, showingSettings: Bool) {
         popoverVisible = visible
+        popoverShowingSettings = visible ? showingSettings : false
         if visible {
             recomputeAll(now: currentEpoch())
-            onUpdate?()
+            onUpdate?(uiState)
         }
         updateTickCadence()
     }
@@ -91,7 +125,7 @@ final class QuotaController {
         preferences = saved
         let now = currentEpoch()
         recomputeAll(now: now)
-        onUpdate?()
+        onUpdate?(uiState)
         // Trigger immediate fetch if a provider was re-enabled with no snapshot yet.
         for cfg in saved.providers where cfg.enabled && snapshots[cfg.provider] == nil {
             fetchProvider(cfg.provider, force: true)
@@ -142,7 +176,8 @@ final class QuotaController {
             return
         }
         inFlight.insert(provider)
-        onUpdate?()
+        recomputeAll(now: now)
+        onUpdate?(uiState)
 
         workerQueue.async { [weak self] in
             let result: (snapshot: ProviderSnapshot, latencyMs: Double)
@@ -189,7 +224,7 @@ final class QuotaController {
                 )
                 self.nextFetchAt[provider] = doneNow + Int64(delay)
                 self.recomputeAll(now: doneNow)
-                self.onUpdate?()
+                self.onUpdate?(self.uiState)
                 self.updateTickCadence()
 
                 if let cb = self.firstLiveRenderCallback,
@@ -202,22 +237,36 @@ final class QuotaController {
     }
 
     private func recomputeAll(now: Int64) {
+        var nextEval: [ProviderId: EvaluatedDisplay] = [:]
+        var nextForecasts: [ProviderId: WeeklyPaceForecast] = [:]
         for cfg in preferences.providers {
             let snap = snapshots[cfg.provider] ?? .unavailable(cfg.provider, fetchedAt: 0, status: .unavailable, reason: "loading")
-            evaluated[cfg.provider] = BloodBridge.shared.evaluateDisplay(
+            nextEval[cfg.provider] = BloodBridge.shared.evaluateDisplay(
                 snapshot: snap,
                 config: cfg,
                 now: now,
                 staleAfter: BloodBridge.defaultStaleAfterSecs
             )
+            if preferences.show_weekly_pace_chart, let forecast = weeklyForecast(for: cfg.provider, now: now) {
+                nextForecasts[cfg.provider] = forecast
+            }
         }
+        evaluated = nextEval
+        uiState = UIStateSnapshot(
+            preferences: preferences,
+            evaluated: nextEval,
+            inFlight: inFlight,
+            forecasts: nextForecasts,
+            customAvatarRevision: IconAssets.shared.customAvatarRevision,
+            nowEpoch: now
+        )
     }
 
     private func handleTick() {
         guard !isSleeping else { return }
         let now = currentEpoch()
         recomputeAll(now: now)
-        onUpdate?()
+        onUpdate?(uiState)
         for cfg in preferences.providers where cfg.enabled {
             let dueBySchedule = (nextFetchAt[cfg.provider] ?? 0) <= now
             let dueByReset = (evaluated[cfg.provider]?.needs_refresh ?? false) && ((nextFetchAt[cfg.provider] ?? 0) <= now + 15)
@@ -229,7 +278,7 @@ final class QuotaController {
     }
 
     private func updateTickCadence() {
-        let needsFast = popoverVisible || enabledProviders().contains(where: {
+        let needsFast = (popoverVisible && !popoverShowingSettings) || enabledProviders().contains(where: {
             evaluated[$0.provider]?.has_subminute_countdown == true
         })
         let targetInterval: TimeInterval = needsFast ? 1.0 : 30.0

@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var controller: QuotaController!
     private var popoverVC: PopoverViewController!
     private var appearanceObservation: NSKeyValueObservation?
-    private var lastObservedIsDark: Bool?
+    private let appearanceGuard = AppearanceChangeGuard()
     private var openPopoverProvider: ProviderId?
 
     init(startupStartTime: CFAbsoluteTime, benchmarkLogPath: String?, exitAfterFirstRender: Bool) {
@@ -40,6 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         })
 
         popoverVC = PopoverViewController(controller: controller)
+        popoverVC.onModeChange = { [weak self] showingSettings in
+            guard let self = self else { return }
+            self.controller.setPopoverMode(visible: self.popover.isShown, showingSettings: showingSettings)
+        }
         popover.contentViewController = popoverVC
         popover.behavior = .transient
         popover.animates = true
@@ -55,23 +59,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             button.setAccessibilityLabel("BleedBar")
 
-            lastObservedIsDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let initialDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            appearanceGuard.seed(isDark: initialDark)
             appearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] btn, _ in
                 guard let self = self else { return }
                 let nowDark = btn.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                guard nowDark != self.lastObservedIsDark else { return }
-                self.lastObservedIsDark = nowDark
+                guard self.appearanceGuard.shouldRedraw(isDark: nowDark) else { return }
                 DispatchQueue.main.async {
-                    self.refreshUI(force: false)
+                    self.refreshUI(state: self.controller.uiState, force: false)
                 }
             }
         }
 
-        controller.onUpdate = { [weak self] in
-            self?.refreshUI(force: false)
+        controller.onUpdate = { [weak self] state in
+            self?.refreshUI(state: state, force: false)
         }
 
-        refreshUI(force: true)
+        refreshUI(state: controller.uiState, force: true)
         controller.start()
     }
 
@@ -83,19 +87,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         openPopoverProvider = nil
-        controller?.setPopoverVisible(false)
+        controller?.setPopoverMode(visible: false, showingSettings: false)
     }
 
-    private func refreshUI(force: Bool) {
+    private func refreshUI(state: UIStateSnapshot, force: Bool) {
         guard let button = statusItem?.button else { return }
-        if let output = renderer.renderIfNeeded(controller: controller, appearance: button.effectiveAppearance, force: force) {
+        if let output = renderer.renderIfNeeded(state: state, appearance: button.effectiveAppearance, force: force) {
             button.image = output.image
             statusItem.length = output.width
             button.setAccessibilityValue(output.accessibilityValue)
             button.toolTip = output.toolTip
         }
         if popover.isShown {
-            popoverVC.rebuild()
+            popoverVC.apply(state: state, force: false)
         }
     }
 
@@ -125,8 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         openPopoverProvider = provider
-        popoverVC.show(provider: provider, settings: settings)
-        controller.setPopoverVisible(true)
+        popoverVC.show(provider: provider, settings: settings, state: controller.uiState)
+        controller.setPopoverMode(visible: true, showingSettings: settings)
         popover.show(relativeTo: anchorRect, of: anchorButton, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }

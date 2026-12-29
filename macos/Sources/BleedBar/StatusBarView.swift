@@ -14,6 +14,26 @@ struct StatusBarRenderOutput {
     let toolTip: String
 }
 
+final class AppearanceChangeGuard {
+    private(set) var lastIsDark: Bool?
+    private(set) var notificationsSeen: UInt64 = 0
+    private(set) var redrawsTriggered: UInt64 = 0
+
+    func seed(isDark: Bool) {
+        lastIsDark = isDark
+    }
+
+    func shouldRedraw(isDark: Bool) -> Bool {
+        notificationsSeen &+= 1
+        if lastIsDark == isDark {
+            return false
+        }
+        lastIsDark = isDark
+        redrawsTriggered &+= 1
+        return true
+    }
+}
+
 // Renders the side-by-side status bar directly into a cached 2x Retina NSImage
 // with zero child NSViews on NSStatusBarButton. Avoids AppKit's continuous
 // _updateReplicants bitmap snapshot loop on macOS 27 and keeps idle CPU near 0%.
@@ -22,20 +42,22 @@ final class StatusBarRenderer {
 
     private var lastCacheKey: String = ""
     private(set) var segments: [SegmentLayout] = []
+    private(set) var renderCount: UInt64 = 0
 
     func renderIfNeeded(
-        controller: QuotaController,
+        state: UIStateSnapshot,
         appearance: NSAppearance,
         force: Bool = false
     ) -> StatusBarRenderOutput? {
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let enabled = controller.enabledProviders()
-        let key = makeCacheKey(controller: controller, enabled: enabled, isDark: isDark)
+        let enabled = state.enabledProviders()
+        let key = makeCacheKey(state: state, enabled: enabled, isDark: isDark)
 
         if !force && key == lastCacheKey {
             return nil
         }
         lastCacheKey = key
+        renderCount &+= 1
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         let padX: CGFloat = 5.0
@@ -83,8 +105,8 @@ final class StatusBarRenderer {
             var totalWidth: CGFloat = 2.0
 
             for (idx, cfg) in enabled.enumerated() {
-                let disp = controller.evaluated[cfg.provider]
-                let loading = controller.inFlight.contains(cfg.provider)
+                let disp = state.evaluated[cfg.provider]
+                let loading = state.inFlight.contains(cfg.provider)
                 let text: String
                 let color: NSColor
                 let a11y: String
@@ -111,7 +133,7 @@ final class StatusBarRenderer {
                 let rawIcon = IconAssets.shared.icon(
                     for: cfg.provider,
                     style: cfg.icon_style,
-                    pack: controller.preferences.chibi_pack,
+                    pack: state.preferences.chibi_pack,
                     size: iconSize,
                     isDark: isDark
                 )
@@ -193,15 +215,15 @@ final class StatusBarRenderer {
         return segments.min(by: { abs($0.rect.midX - point.x) < abs($1.rect.midX - point.x) })
     }
 
-    private func makeCacheKey(controller: QuotaController, enabled: [ProviderConfig], isDark: Bool) -> String {
+    private func makeCacheKey(state: UIStateSnapshot, enabled: [ProviderConfig], isDark: Bool) -> String {
         var parts: [String] = [
             isDark ? "D" : "L",
-            controller.preferences.chibi_pack.rawValue,
-            String(IconAssets.shared.customAvatarRevision),
+            state.preferences.chibi_pack.rawValue,
+            String(state.customAvatarRevision),
         ]
         for cfg in enabled {
-            let d = controller.evaluated[cfg.provider]
-            let loading = controller.inFlight.contains(cfg.provider) ? "1" : "0"
+            let d = state.evaluated[cfg.provider]
+            let loading = state.inFlight.contains(cfg.provider) ? "1" : "0"
             parts.append([
                 cfg.provider.rawValue,
                 cfg.icon_style.rawValue,
