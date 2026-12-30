@@ -1,15 +1,10 @@
 import AppKit
 import Foundation
 
-struct SegmentLayout: Equatable {
-    let provider: ProviderId
-    let rect: NSRect
-}
-
-struct StatusBarRenderOutput {
+struct SingleItemRenderOutput {
     let image: NSImage
     let width: CGFloat
-    let segments: [SegmentLayout]
+    let accessibilityLabel: String
     let accessibilityValue: String
     let toolTip: String
 }
@@ -34,25 +29,34 @@ final class AppearanceChangeGuard {
     }
 }
 
-// Renders the side-by-side status bar directly into a cached 2x Retina NSImage
-// with zero child NSViews on NSStatusBarButton. Avoids AppKit's continuous
-// _updateReplicants bitmap snapshot loop on macOS 27 and keeps idle CPU near 0%.
+// Renders a single provider (or empty fallback label) directly into a cached 2x Retina NSImage
+// with zero child NSViews on NSStatusBarButton. Avoids AppKit's continuous _updateReplicants
+// bitmap snapshot loop on macOS 27 and keeps idle CPU near 0%.
 final class StatusBarRenderer {
     static let barHeight: CGFloat = 22.0
 
     private var lastCacheKey: String = ""
-    private(set) var segments: [SegmentLayout] = []
     private(set) var renderCount: UInt64 = 0
 
-    func renderIfNeeded(
+    func renderProviderIfNeeded(
+        provider: ProviderId,
         state: UIStateSnapshot,
         appearance: NSAppearance,
         force: Bool = false
-    ) -> StatusBarRenderOutput? {
+    ) -> SingleItemRenderOutput? {
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let enabled = state.enabledProviders()
-        let key = makeCacheKey(state: state, enabled: enabled, isDark: isDark)
-
+        let cfg = state.config(for: provider)
+        let disp = state.evaluated[provider]
+        let loading = state.inFlight.contains(provider)
+        let key = makeProviderCacheKey(
+            provider: provider,
+            cfg: cfg,
+            disp: disp,
+            loading: loading,
+            chibiPack: state.preferences.chibi_pack,
+            customAvatarRevision: state.customAvatarRevision,
+            isDark: isDark
+        )
         if !force && key == lastCacheKey {
             return nil
         }
@@ -60,181 +64,137 @@ final class StatusBarRenderer {
         renderCount &+= 1
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        let padX: CGFloat = 5.0
+        let padX: CGFloat = 4.0
         let iconGap: CGFloat = 4.0
-        let dividerWidth: CGFloat = 1.0
-        let dividerGap: CGFloat = 5.0
 
-        var rendered: StatusBarRenderOutput!
+        var rendered: SingleItemRenderOutput!
         appearance.performAsCurrentDrawingAppearance {
-            if enabled.isEmpty {
-                let title = "BleedBar"
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 12, weight: .medium),
-                    .foregroundColor: NSColor.labelColor,
-                ]
-                let tSize = title.size(withAttributes: attrs)
-                let width = ceil(tSize.width + padX * 2 + 2)
-                let image = self.drawRetinaImage(width: width, height: Self.barHeight) {
-                    let y = floor((Self.barHeight - tSize.height) * 0.5)
-                    title.draw(at: NSPoint(x: padX + 1, y: y), withAttributes: attrs)
-                }
-                self.segments = []
-                rendered = StatusBarRenderOutput(
-                    image: image,
-                    width: width,
-                    segments: [],
-                    accessibilityValue: "No providers enabled",
-                    toolTip: "BleedBar — click to open settings"
-                )
-                return
-            }
-
-            struct ItemPlan {
-                let cfg: ProviderConfig
-                let text: String
-                let color: NSColor
-                let icon: NSImage
-                let iconSize: CGFloat
-                let textSize: NSSize
-                let segWidth: CGFloat
-                let a11y: String
-            }
-
-            var plans: [ItemPlan] = []
-            var totalWidth: CGFloat = 2.0
-
-            for (idx, cfg) in enabled.enumerated() {
-                let disp = state.evaluated[cfg.provider]
-                let loading = state.inFlight.contains(cfg.provider)
-                let text: String
-                let color: NSColor
-                let a11y: String
-
-                if let d = disp {
-                    text = loading && d.windows.isEmpty ? "…" : d.menu_text
-                    if d.is_exhausted && !d.is_stale {
-                        color = .systemRed
-                    } else if d.status == .authRequired {
-                        color = .systemOrange
-                    } else if d.is_stale || d.status == .offline || d.status == .unavailable {
-                        color = .secondaryLabelColor
-                    } else {
-                        color = .labelColor
-                    }
-                    a11y = d.accessibility_value
-                } else {
-                    text = loading ? "…" : "--"
+            let text: String
+            let color: NSColor
+            let a11yValue: String
+            if let d = disp {
+                text = loading && d.windows.isEmpty ? "…" : d.menu_text
+                if d.is_exhausted && !d.is_stale {
+                    color = .systemRed
+                } else if d.status == .authRequired {
+                    color = .systemOrange
+                } else if d.is_stale || d.status == .offline || d.status == .unavailable {
                     color = .secondaryLabelColor
-                    a11y = "\(cfg.provider.displayName): loading"
+                } else {
+                    color = .labelColor
                 }
+                a11yValue = d.accessibility_value
+            } else {
+                text = loading ? "…" : "--"
+                color = .secondaryLabelColor
+                a11yValue = "\(provider.displayName): loading"
+            }
 
-                let iconSize: CGFloat = (cfg.icon_style == .chibi || cfg.icon_style == .custom) ? 17.0 : 16.0
-                let rawIcon = IconAssets.shared.icon(
-                    for: cfg.provider,
-                    style: cfg.icon_style,
-                    pack: state.preferences.chibi_pack,
-                    size: iconSize,
-                    isDark: isDark
+            let iconSize: CGFloat = (cfg.icon_style == .chibi || cfg.icon_style == .custom) ? 17.0 : 16.0
+            let rawIcon = IconAssets.shared.icon(
+                for: provider,
+                style: cfg.icon_style,
+                pack: state.preferences.chibi_pack,
+                size: iconSize,
+                isDark: isDark
+            )
+            let tSize = text.size(withAttributes: [.font: font])
+            let width = ceil(padX + iconSize + iconGap + tSize.width + padX)
+
+            let image = self.drawRetinaImage(width: width, height: Self.barHeight) {
+                let iconRect = NSRect(
+                    x: padX,
+                    y: floor((Self.barHeight - iconSize) * 0.5),
+                    width: iconSize,
+                    height: iconSize
                 )
-                let tSize = text.size(withAttributes: [.font: font])
-                let segW = ceil(padX + iconSize + iconGap + tSize.width + padX)
-                if idx > 0 {
-                    totalWidth += dividerGap + dividerWidth + dividerGap
+                if rawIcon.isTemplate {
+                    let tinted = self.tintedTemplate(rawIcon, color: .labelColor)
+                    tinted.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                } else {
+                    rawIcon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
                 }
-                totalWidth += segW
-                plans.append(ItemPlan(
-                    cfg: cfg,
-                    text: text,
-                    color: color,
-                    icon: rawIcon,
-                    iconSize: iconSize,
-                    textSize: tSize,
-                    segWidth: segW,
-                    a11y: a11y
-                ))
-            }
-            totalWidth = ceil(totalWidth + 2.0)
 
-            var newSegments: [SegmentLayout] = []
-            let image = self.drawRetinaImage(width: totalWidth, height: Self.barHeight) {
-                var x: CGFloat = 2.0
-                for (idx, plan) in plans.enumerated() {
-                    if idx > 0 {
-                        x += dividerGap
-                        NSColor.tertiaryLabelColor.setFill()
-                        NSRect(x: floor(x), y: 5.5, width: dividerWidth, height: 11.0).fill()
-                        x += dividerWidth + dividerGap
-                    }
-                    let segRect = NSRect(x: x, y: 0, width: plan.segWidth, height: Self.barHeight)
-                    newSegments.append(SegmentLayout(provider: plan.cfg.provider, rect: segRect))
-
-                    let iconRect = NSRect(
-                        x: x + padX,
-                        y: floor((Self.barHeight - plan.iconSize) * 0.5),
-                        width: plan.iconSize,
-                        height: plan.iconSize
-                    )
-                    if plan.icon.isTemplate {
-                        let tinted = self.tintedTemplate(plan.icon, color: .labelColor)
-                        tinted.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-                    } else {
-                        plan.icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-                    }
-
-                    let attrs: [NSAttributedString.Key: Any] = [
-                        .font: font,
-                        .foregroundColor: plan.color,
-                    ]
-                    let textOrigin = NSPoint(
-                        x: x + padX + plan.iconSize + iconGap,
-                        y: floor((Self.barHeight - plan.textSize.height) * 0.5) + 0.5
-                    )
-                    plan.text.draw(at: textOrigin, withAttributes: attrs)
-                    x += plan.segWidth
-                }
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: color,
+                ]
+                let textOrigin = NSPoint(
+                    x: padX + iconSize + iconGap,
+                    y: floor((Self.barHeight - tSize.height) * 0.5) + 0.5
+                )
+                text.draw(at: textOrigin, withAttributes: attrs)
             }
 
-            self.segments = newSegments
-            let summary = plans.map { $0.a11y }.joined(separator: " | ")
-            rendered = StatusBarRenderOutput(
+            rendered = SingleItemRenderOutput(
                 image: image,
-                width: totalWidth,
-                segments: newSegments,
-                accessibilityValue: summary,
-                toolTip: summary
+                width: width,
+                accessibilityLabel: "BleedBar \(provider.displayName)",
+                accessibilityValue: a11yValue,
+                toolTip: "\(provider.displayName) — \(a11yValue)"
             )
         }
         return rendered
     }
 
-    func segment(at point: NSPoint) -> SegmentLayout? {
-        if let hit = segments.first(where: { $0.rect.contains(point) }) {
-            return hit
+    func renderFallbackIfNeeded(
+        appearance: NSAppearance,
+        force: Bool = false
+    ) -> SingleItemRenderOutput? {
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let key = "fallback|\(isDark ? "D" : "L")"
+        if !force && key == lastCacheKey {
+            return nil
         }
-        return segments.min(by: { abs($0.rect.midX - point.x) < abs($1.rect.midX - point.x) })
+        lastCacheKey = key
+        renderCount &+= 1
+
+        var rendered: SingleItemRenderOutput!
+        appearance.performAsCurrentDrawingAppearance {
+            let title = "BleedBar"
+            let padX: CGFloat = 6.0
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: NSColor.labelColor,
+            ]
+            let tSize = title.size(withAttributes: attrs)
+            let width = ceil(tSize.width + padX * 2)
+            let image = self.drawRetinaImage(width: width, height: Self.barHeight) {
+                let y = floor((Self.barHeight - tSize.height) * 0.5)
+                title.draw(at: NSPoint(x: padX, y: y), withAttributes: attrs)
+            }
+            rendered = SingleItemRenderOutput(
+                image: image,
+                width: width,
+                accessibilityLabel: "BleedBar",
+                accessibilityValue: "No providers enabled",
+                toolTip: "BleedBar — click to open settings"
+            )
+        }
+        return rendered
     }
 
-    private func makeCacheKey(state: UIStateSnapshot, enabled: [ProviderConfig], isDark: Bool) -> String {
-        var parts: [String] = [
+    private func makeProviderCacheKey(
+        provider: ProviderId,
+        cfg: ProviderConfig,
+        disp: EvaluatedDisplay?,
+        loading: Bool,
+        chibiPack: ChibiPack,
+        customAvatarRevision: UInt64,
+        isDark: Bool
+    ) -> String {
+        [
+            provider.rawValue,
             isDark ? "D" : "L",
-            state.preferences.chibi_pack.rawValue,
-            String(state.customAvatarRevision),
-        ]
-        for cfg in enabled {
-            let d = state.evaluated[cfg.provider]
-            let loading = state.inFlight.contains(cfg.provider) ? "1" : "0"
-            parts.append([
-                cfg.provider.rawValue,
-                cfg.icon_style.rawValue,
-                d?.menu_text ?? "--",
-                d?.status.rawValue ?? "none",
-                (d?.is_stale ?? true) ? "s" : "f",
-                (d?.is_exhausted ?? false) ? "x" : "o",
-                loading,
-            ].joined(separator: ":"))
-        }
-        return parts.joined(separator: "|")
+            chibiPack.rawValue,
+            String(customAvatarRevision),
+            cfg.icon_style.rawValue,
+            disp?.menu_text ?? "--",
+            disp?.status.rawValue ?? "none",
+            (disp?.is_stale ?? true) ? "s" : "f",
+            (disp?.is_exhausted ?? false) ? "x" : "o",
+            loading ? "1" : "0",
+        ].joined(separator: ":")
     }
 
     private func drawRetinaImage(width: CGFloat, height: CGFloat, _ drawBody: () -> Void) -> NSImage {
@@ -284,5 +244,220 @@ final class StatusBarRenderer {
         out.unlockFocus()
         out.isTemplate = false
         return out
+    }
+}
+
+// Pure click/toggle/switch router that handles macOS .transient popover close-before-action bounce.
+final class PopoverToggleRouter {
+    enum ClickAction: Equatable {
+        case open(provider: ProviderId, settings: Bool)
+        case close
+    }
+
+    private(set) var openProvider: ProviderId?
+    private(set) var openSettings: Bool = false
+    private var lastClosedProvider: ProviderId?
+    private var lastClosedAt: CFAbsoluteTime = 0
+
+    func recordDidClose(at now: CFAbsoluteTime) {
+        if let current = openProvider {
+            lastClosedProvider = current
+            lastClosedAt = now
+        }
+        openProvider = nil
+        openSettings = false
+    }
+
+    func markOpened(provider: ProviderId, settings: Bool) {
+        openProvider = provider
+        openSettings = settings
+        lastClosedProvider = nil
+    }
+
+    func decideClick(target: ProviderId, settings: Bool, isCurrentlyShown: Bool, at now: CFAbsoluteTime) -> ClickAction {
+        if isCurrentlyShown && !settings && openProvider == target {
+            return .close
+        }
+        if !isCurrentlyShown && !settings && lastClosedProvider == target && (now - lastClosedAt) < 0.30 {
+            lastClosedProvider = nil
+            return .close
+        }
+        openProvider = target
+        openSettings = settings
+        lastClosedProvider = nil
+        return .open(provider: target, settings: settings)
+    }
+}
+
+// Manages one native NSStatusItem per enabled provider so clicks route by button identity
+// with zero coordinate ambiguity, preserving configured order and visibility.
+final class StatusBarCoordinator: NSObject {
+    var onProviderAction: ((ProviderId?, NSStatusBarButton, Bool) -> Void)?
+
+    private(set) var activeOrder: [ProviderId] = []
+    private(set) var statusItems: [ProviderId: NSStatusItem] = [:]
+    private(set) var fallbackItem: NSStatusItem?
+
+    private var buttonToProvider: [ObjectIdentifier: ProviderId] = [:]
+    private var renderers: [ProviderId: StatusBarRenderer] = [:]
+    private var fallbackRenderer = StatusBarRenderer()
+    private var appearanceGuards: [ObjectIdentifier: AppearanceChangeGuard] = [:]
+    private var appearanceObservations: [NSKeyValueObservation] = []
+    private var lastState: UIStateSnapshot?
+
+    func button(for provider: ProviderId) -> NSStatusBarButton? {
+        statusItems[provider]?.button
+    }
+
+    var fallbackButton: NSStatusBarButton? {
+        fallbackItem?.button
+    }
+
+    func reconcile(state: UIStateSnapshot, force: Bool = false) {
+        lastState = state
+        let desiredOrder = state.enabledProviders().map { $0.provider }
+        let needsRebuild = desiredOrder != activeOrder
+            || (desiredOrder.isEmpty && fallbackItem == nil)
+            || (!desiredOrder.isEmpty && fallbackItem != nil)
+
+        if needsRebuild {
+            rebuildItems(for: desiredOrder)
+            updateAllItems(state: state, force: true)
+        } else {
+            updateAllItems(state: state, force: force)
+        }
+    }
+
+    func cleanup() {
+        for obs in appearanceObservations {
+            obs.invalidate()
+        }
+        appearanceObservations.removeAll()
+        appearanceGuards.removeAll()
+        buttonToProvider.removeAll()
+        for item in statusItems.values {
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        statusItems.removeAll()
+        if let fb = fallbackItem {
+            NSStatusBar.system.removeStatusItem(fb)
+            fallbackItem = nil
+        }
+        activeOrder.removeAll()
+    }
+
+    private func rebuildItems(for desiredOrder: [ProviderId]) {
+        cleanup()
+        renderers.removeAll()
+        fallbackRenderer = StatusBarRenderer()
+
+        if desiredOrder.isEmpty {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            if let button = item.button {
+                configure(button: button, provider: nil)
+            }
+            fallbackItem = item
+            activeOrder = []
+            return
+        }
+
+        // Insert right-to-left (without autosaveName) so items appear adjacent in exact desired left-to-right order.
+        for provider in desiredOrder.reversed() {
+            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+            renderers[provider] = StatusBarRenderer()
+            if let button = item.button {
+                configure(button: button, provider: provider)
+            }
+            statusItems[provider] = item
+        }
+        activeOrder = desiredOrder
+    }
+
+    private func configure(button: NSStatusBarButton, provider: ProviderId?) {
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleNone
+        button.title = ""
+        button.target = self
+        button.action = #selector(handleButtonAction(_:))
+        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.setAccessibilityLabel(provider.map { "BleedBar \($0.displayName)" } ?? "BleedBar")
+
+        let id = ObjectIdentifier(button)
+        if let provider = provider {
+            buttonToProvider[id] = provider
+        }
+
+        let guardObj = AppearanceChangeGuard()
+        let initialDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        guardObj.seed(isDark: initialDark)
+        appearanceGuards[id] = guardObj
+
+        let obs = button.observe(\.effectiveAppearance, options: [.new]) { [weak self, weak button] _, _ in
+            guard let self = self, let btn = button else { return }
+            let nowDark = btn.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            guard let g = self.appearanceGuards[ObjectIdentifier(btn)], g.shouldRedraw(isDark: nowDark) else {
+                return
+            }
+            DispatchQueue.main.async { [weak self, weak btn] in
+                guard let self = self, let btn = btn, let state = self.lastState else { return }
+                self.updateSingleButton(btn, state: state, force: false)
+            }
+        }
+        appearanceObservations.append(obs)
+    }
+
+    private func updateAllItems(state: UIStateSnapshot, force: Bool) {
+        if let fb = fallbackItem, let btn = fb.button {
+            if let output = fallbackRenderer.renderFallbackIfNeeded(appearance: btn.effectiveAppearance, force: force) {
+                apply(output: output, to: fb, button: btn)
+            }
+            return
+        }
+        for provider in activeOrder {
+            guard let item = statusItems[provider],
+                  let btn = item.button,
+                  let renderer = renderers[provider]
+            else { continue }
+            if let output = renderer.renderProviderIfNeeded(
+                provider: provider,
+                state: state,
+                appearance: btn.effectiveAppearance,
+                force: force
+            ) {
+                apply(output: output, to: item, button: btn)
+            }
+        }
+    }
+
+    private func updateSingleButton(_ button: NSStatusBarButton, state: UIStateSnapshot, force: Bool) {
+        if let provider = buttonToProvider[ObjectIdentifier(button)] {
+            guard let item = statusItems[provider],
+                  let renderer = renderers[provider],
+                  let output = renderer.renderProviderIfNeeded(
+                    provider: provider,
+                    state: state,
+                    appearance: button.effectiveAppearance,
+                    force: force
+                  )
+            else { return }
+            apply(output: output, to: item, button: button)
+        } else if let fb = fallbackItem,
+                  let output = fallbackRenderer.renderFallbackIfNeeded(appearance: button.effectiveAppearance, force: force) {
+            apply(output: output, to: fb, button: button)
+        }
+    }
+
+    private func apply(output: SingleItemRenderOutput, to item: NSStatusItem, button: NSStatusBarButton) {
+        button.image = output.image
+        item.length = output.width
+        button.setAccessibilityLabel(output.accessibilityLabel)
+        button.setAccessibilityValue(output.accessibilityValue)
+        button.toolTip = output.toolTip
+    }
+
+    @objc private func handleButtonAction(_ sender: NSStatusBarButton) {
+        let isRightClick = NSApp.currentEvent?.type == .rightMouseUp
+        let provider = buttonToProvider[ObjectIdentifier(sender)]
+        onProviderAction?(provider, sender, isRightClick)
     }
 }

@@ -67,7 +67,6 @@ final class PopoverViewController: NSViewController {
     private var selectedProvider: ProviderId = .codex
     private var showSettings = false
     private var lastRenderFingerprint: String = ""
-    private var renderedState: UIStateSnapshot
     private(set) var rebuildCount: UInt64 = 0
     var onModeChange: ((Bool) -> Void)?
 
@@ -90,7 +89,6 @@ final class PopoverViewController: NSViewController {
 
     init(controller: QuotaController) {
         self.controller = controller
-        self.renderedState = controller.uiState
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -137,7 +135,6 @@ final class PopoverViewController: NSViewController {
             return
         }
         lastRenderFingerprint = fp
-        renderedState = state
         rebuildCount &+= 1
         rebuild(state: state)
     }
@@ -152,13 +149,11 @@ final class PopoverViewController: NSViewController {
             // Intentionally excludes evaluated/last_sync_age/nowEpoch so timer ticks never tear down Settings controls.
             return "settings|\(isDark ? "D" : "L")|\(state.preferences)|\(state.customAvatarRevision)|\(packs)|\(customFlags)"
         }
-        let enabled = state.enabledProviders()
-        let activeProvider = enabled.contains(where: { $0.provider == selectedProvider }) ? selectedProvider : (enabled.first?.provider ?? selectedProvider)
-        let d = state.evaluated[activeProvider]
-        let loading = state.inFlight.contains(activeProvider) ? "1" : "0"
-        let cfg = state.config(for: activeProvider)
-        let forecast = state.forecasts[activeProvider]
-        return "detail|\(isDark ? "D" : "L")|\(activeProvider.rawValue)|\(enabled.map { $0.provider.rawValue })|\(cfg)|\(state.preferences.chibi_pack.rawValue)|\(state.preferences.show_weekly_pace_chart)|\(state.customAvatarRevision)|\(loading)|\(String(describing: d))|\(String(describing: forecast))"
+        let d = state.evaluated[selectedProvider]
+        let loading = state.inFlight.contains(selectedProvider) ? "1" : "0"
+        let cfg = state.config(for: selectedProvider)
+        let forecast = state.forecasts[selectedProvider]
+        return "detail|\(isDark ? "D" : "L")|\(selectedProvider.rawValue)|\(cfg)|\(state.preferences.chibi_pack.rawValue)|\(state.preferences.show_weekly_pace_chart)|\(state.customAvatarRevision)|\(loading)|\(String(describing: d))|\(String(describing: forecast))"
     }
 
     private func rebuild(state: UIStateSnapshot) {
@@ -181,23 +176,6 @@ final class PopoverViewController: NSViewController {
 
     private func buildDetailView(state: UIStateSnapshot) {
         let enabled = state.enabledProviders()
-        if !enabled.isEmpty && !enabled.contains(where: { $0.provider == selectedProvider }) {
-            selectedProvider = enabled[0].provider
-        }
-
-        if enabled.count > 1 {
-            let switcher = NSSegmentedControl(
-                labels: enabled.map { $0.provider.displayName },
-                trackingMode: .selectOne,
-                target: self,
-                action: #selector(handleProviderTabChanged(_:))
-            )
-            switcher.selectedSegment = enabled.firstIndex(where: { $0.provider == selectedProvider }) ?? 0
-            switcher.controlSize = .small
-            switcher.segmentDistribution = .fillEqually
-            addFullWidth(switcher)
-        }
-
         let cfg = state.config(for: selectedProvider)
         let disp = state.evaluated[selectedProvider]
         let loading = state.inFlight.contains(selectedProvider)
@@ -622,13 +600,6 @@ final class PopoverViewController: NSViewController {
     }
 
     // MARK: - Actions
-
-    @objc private func handleProviderTabChanged(_ sender: NSSegmentedControl) {
-        let enabled = renderedState.enabledProviders()
-        guard sender.selectedSegment >= 0 && sender.selectedSegment < enabled.count else { return }
-        selectedProvider = enabled[sender.selectedSegment].provider
-        apply(state: controller.uiState, force: true)
-    }
 
     @objc private func handleRefreshProvider() {
         controller.refreshProvider(selectedProvider)

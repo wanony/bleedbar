@@ -5,14 +5,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let benchmarkLogPath: String?
     private let exitAfterFirstRender: Bool
 
-    private var statusItem: NSStatusItem!
-    private let renderer = StatusBarRenderer()
+    private let statusBar = StatusBarCoordinator()
+    private let popoverRouter = PopoverToggleRouter()
     private let popover = NSPopover()
     private var controller: QuotaController!
     private var popoverVC: PopoverViewController!
-    private var appearanceObservation: NSKeyValueObservation?
-    private let appearanceGuard = AppearanceChangeGuard()
-    private var openPopoverProvider: ProviderId?
+    private var suppressCloseRecord = false
 
     init(startupStartTime: CFAbsoluteTime, benchmarkLogPath: String?, exitAfterFirstRender: Bool) {
         self.startupStartTime = startupStartTime
@@ -42,6 +40,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popoverVC = PopoverViewController(controller: controller)
         popoverVC.onModeChange = { [weak self] showingSettings in
             guard let self = self else { return }
+            let active = self.popoverRouter.openProvider ?? self.controller.enabledProviders().first?.provider ?? .codex
+            self.popoverRouter.markOpened(provider: active, settings: showingSettings)
             self.controller.setPopoverMode(visible: self.popover.isShown, showingSettings: showingSettings)
         }
         popover.contentViewController = popoverVC
@@ -49,26 +49,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.animates = true
         popover.delegate = self
 
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let button = statusItem.button {
-            button.imagePosition = .imageOnly
-            button.imageScaling = .scaleNone
-            button.title = ""
-            button.target = self
-            button.action = #selector(handleStatusBarAction(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.setAccessibilityLabel("BleedBar")
-
-            let initialDark = button.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            appearanceGuard.seed(isDark: initialDark)
-            appearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] btn, _ in
-                guard let self = self else { return }
-                let nowDark = btn.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                guard self.appearanceGuard.shouldRedraw(isDark: nowDark) else { return }
-                DispatchQueue.main.async {
-                    self.refreshUI(state: self.controller.uiState, force: false)
-                }
-            }
+        statusBar.onProviderAction = { [weak self] provider, button, isRightClick in
+            self?.handleProviderAction(provider: provider, button: button, isRightClick: isRightClick)
         }
 
         controller.onUpdate = { [weak self] state in
@@ -80,69 +62,90 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        appearanceObservation?.invalidate()
-        appearanceObservation = nil
+        statusBar.cleanup()
         controller?.stop()
     }
 
     func popoverDidClose(_ notification: Notification) {
-        openPopoverProvider = nil
-        controller?.setPopoverMode(visible: false, showingSettings: false)
+        if !suppressCloseRecord {
+            popoverRouter.recordDidClose(at: CFAbsoluteTimeGetCurrent())
+            controller?.setPopoverMode(visible: false, showingSettings: false)
+        }
     }
 
     private func refreshUI(state: UIStateSnapshot, force: Bool) {
-        guard let button = statusItem?.button else { return }
-        if let output = renderer.renderIfNeeded(state: state, appearance: button.effectiveAppearance, force: force) {
-            button.image = output.image
-            statusItem.length = output.width
-            button.setAccessibilityValue(output.accessibilityValue)
-            button.toolTip = output.toolTip
-        }
-        if popover.isShown {
-            popoverVC.apply(state: state, force: false)
-        }
-    }
-
-    @objc private func handleStatusBarAction(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else {
-            let fallback = controller.enabledProviders().first?.provider ?? .codex
-            togglePopover(provider: fallback, settings: false, anchorButton: sender, anchorRect: sender.bounds)
-            return
-        }
-
-        if event.type == .rightMouseUp {
-            presentContextMenu(event: event, anchor: sender)
-            return
-        }
-
-        let point = sender.convert(event.locationInWindow, from: nil)
-        let hit = renderer.segment(at: point)
-        let targetProvider = hit?.provider ?? controller.enabledProviders().first?.provider ?? .codex
-        let anchorRect = hit?.rect ?? sender.bounds
-        let openSettings = controller.enabledProviders().isEmpty
-        togglePopover(provider: targetProvider, settings: openSettings, anchorButton: sender, anchorRect: anchorRect)
-    }
-
-    private func togglePopover(provider: ProviderId, settings: Bool, anchorButton: NSStatusBarButton, anchorRect: NSRect) {
-        if popover.isShown && !settings && openPopoverProvider == provider {
+        statusBar.reconcile(state: state, force: force)
+        guard popover.isShown else { return }
+        if !popoverRouter.openSettings,
+           let openProvider = popoverRouter.openProvider,
+           !state.enabledProviders().contains(where: { $0.provider == openProvider }) {
             popover.performClose(nil)
             return
         }
-        openPopoverProvider = provider
+        popoverVC.apply(state: state, force: false)
+    }
+
+    private func handleProviderAction(provider: ProviderId?, button: NSStatusBarButton, isRightClick: Bool) {
+        if isRightClick, let event = NSApp.currentEvent {
+            presentContextMenu(provider: provider, event: event, anchor: button)
+            return
+        }
+
+        guard let targetProvider = provider else {
+            // Fallback button shown only when all providers are hidden.
+            openPopover(provider: .codex, settings: true, anchorButton: button)
+            return
+        }
+
+        let decision = popoverRouter.decideClick(
+            target: targetProvider,
+            settings: false,
+            isCurrentlyShown: popover.isShown,
+            at: CFAbsoluteTimeGetCurrent()
+        )
+        switch decision {
+        case .close:
+            if popover.isShown {
+                popover.performClose(nil)
+            }
+        case .open(let p, let settings):
+            openPopover(provider: p, settings: settings, anchorButton: button)
+        }
+    }
+
+    private func openPopover(provider: ProviderId, settings: Bool, anchorButton: NSStatusBarButton) {
+        if popover.isShown {
+            suppressCloseRecord = true
+            popover.performClose(nil)
+            suppressCloseRecord = false
+        }
+        popoverRouter.markOpened(provider: provider, settings: settings)
         popoverVC.show(provider: provider, settings: settings, state: controller.uiState)
         controller.setPopoverMode(visible: true, showingSettings: settings)
-        popover.show(relativeTo: anchorRect, of: anchorButton, preferredEdge: .minY)
+        popover.show(relativeTo: anchorButton.bounds, of: anchorButton, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeKey()
     }
 
-    private func presentContextMenu(event: NSEvent, anchor: NSView) {
+    private func presentContextMenu(provider: ProviderId?, event: NSEvent, anchor: NSView) {
         let menu = NSMenu()
-        let refreshItem = NSMenuItem(title: "Refresh Now", action: #selector(handleRefreshNow), keyEquivalent: "r")
-        refreshItem.target = self
-        menu.addItem(refreshItem)
+        if let provider = provider {
+            let item = NSMenuItem(
+                title: "Refresh \(provider.displayName)",
+                action: #selector(handleRefreshSingle(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = provider.rawValue
+            menu.addItem(item)
+        }
 
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(handleOpenSettings), keyEquivalent: ",")
+        let refreshAllItem = NSMenuItem(title: "Refresh All", action: #selector(handleRefreshNow), keyEquivalent: "r")
+        refreshAllItem.target = self
+        menu.addItem(refreshAllItem)
+
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(handleOpenSettings(_:)), keyEquivalent: ",")
         settingsItem.target = self
+        settingsItem.representedObject = provider?.rawValue
         menu.addItem(settingsItem)
 
         menu.addItem(.separator())
@@ -154,14 +157,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSMenu.popUpContextMenu(menu, with: event, for: anchor)
     }
 
+    @objc private func handleRefreshSingle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let provider = ProviderId(rawValue: raw)
+        else { return }
+        controller.refreshProvider(provider)
+    }
+
     @objc private func handleRefreshNow() {
         controller.refreshAll(force: true)
     }
 
-    @objc private func handleOpenSettings() {
-        guard let button = statusItem.button else { return }
-        let targetProvider = controller.enabledProviders().first?.provider ?? .codex
-        togglePopover(provider: targetProvider, settings: true, anchorButton: button, anchorRect: button.bounds)
+    @objc private func handleOpenSettings(_ sender: NSMenuItem) {
+        let requested = (sender.representedObject as? String).flatMap(ProviderId.init(rawValue:))
+        let targetProvider = requested ?? controller.enabledProviders().first?.provider ?? .codex
+        let anchorButton = statusBar.button(for: targetProvider)
+            ?? controller.enabledProviders().first.flatMap { statusBar.button(for: $0.provider) }
+            ?? statusBar.fallbackButton
+        guard let button = anchorButton else { return }
+        openPopover(provider: targetProvider, settings: true, anchorButton: button)
     }
 
     @objc private func handleQuit() {

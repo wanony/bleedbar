@@ -141,68 +141,90 @@ enum IntegrationTests {
         let darkAg = IconAssets.shared.icon(for: .ag, style: .logo, pack: .standard, size: 16, isDark: true)
         expect(darkCx.size.width == 16 && lightCx.size.width == 16 && darkAg.size.width == 16, "logo icons sized 16pt", failures: &failures)
 
-        // 9. StatusBarRenderer caching, hit-testing, reorder & PopoverViewController layout
+        // 9. Per-provider StatusBarRenderer, PopoverToggleRouter, StatusBarCoordinator & PopoverViewController
         // Reset order to [codex, ag] after test 5 swapped them.
         if controller.preferences.providers.first?.provider == .ag {
             controller.moveProvider(.codex, delta: -1)
         }
-        let renderer = StatusBarRenderer()
+        let cxRenderer = StatusBarRenderer()
+        let agRenderer = StatusBarRenderer()
         let darkAppearance = NSAppearance(named: .darkAqua) ?? .currentDrawing()
         let lightAppearance = NSAppearance(named: .aqua) ?? .currentDrawing()
 
-        let r2 = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
-        expect(r2 != nil && r2!.segments.count == 2, "initial 2-provider render", failures: &failures)
-        let cached = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
-        expect(cached == nil, "unchanged state hits render cache (0 CPU)", failures: &failures)
-        let reLight = renderer.renderIfNeeded(state: controller.uiState, appearance: lightAppearance, force: false)
-        expect(reLight != nil, "appearance change invalidates cache", failures: &failures)
+        let cxOut = cxRenderer.renderProviderIfNeeded(provider: .codex, state: controller.uiState, appearance: darkAppearance, force: false)
+        let agOut = agRenderer.renderProviderIfNeeded(provider: .ag, state: controller.uiState, appearance: darkAppearance, force: false)
+        expect(cxOut != nil && cxOut!.width > 0 && cxOut!.accessibilityLabel == "BleedBar Codex", "codex status item renders with label", failures: &failures)
+        expect(agOut != nil && agOut!.width > 0 && agOut!.accessibilityLabel == "BleedBar Antigravity", "ag status item renders with label", failures: &failures)
+        expect(cxRenderer.renderProviderIfNeeded(provider: .codex, state: controller.uiState, appearance: darkAppearance, force: false) == nil, "unchanged codex hits cache", failures: &failures)
+        expect(cxRenderer.renderProviderIfNeeded(provider: .codex, state: controller.uiState, appearance: lightAppearance, force: false) != nil, "appearance change invalidates codex cache", failures: &failures)
+        let fbOut = StatusBarRenderer().renderFallbackIfNeeded(appearance: darkAppearance, force: false)
+        expect(fbOut != nil && fbOut!.accessibilityLabel == "BleedBar" && fbOut!.width > 0, "fallback item renders", failures: &failures)
 
-        if let seg0 = reLight?.segments.first, let seg1 = reLight?.segments.last {
-            expect(renderer.segment(at: NSPoint(x: seg0.rect.midX, y: 11))?.provider == .codex, "left hit is codex", failures: &failures)
-            expect(renderer.segment(at: NSPoint(x: seg1.rect.midX, y: 11))?.provider == .ag, "right hit is ag", failures: &failures)
-        }
+        // 9a. PopoverToggleRouter click, switch, and transient-dismiss debounce checks
+        let router = PopoverToggleRouter()
+        expect(router.decideClick(target: .codex, settings: false, isCurrentlyShown: false, at: 10.0) == .open(provider: .codex, settings: false), "first click opens codex", failures: &failures)
+        expect(router.decideClick(target: .ag, settings: false, isCurrentlyShown: true, at: 10.5) == .open(provider: .ag, settings: false), "clicking ag while codex open switches to ag", failures: &failures)
+        expect(router.decideClick(target: .ag, settings: false, isCurrentlyShown: true, at: 11.0) == .close, "clicking ag again closes", failures: &failures)
+        router.recordDidClose(at: 12.0)
+        expect(router.decideClick(target: .ag, settings: false, isCurrentlyShown: false, at: 12.1) == .close, "transient bounce on ag does not reopen", failures: &failures)
+        expect(router.decideClick(target: .codex, settings: false, isCurrentlyShown: false, at: 12.15) == .open(provider: .codex, settings: false), "clicking codex after ag close opens codex", failures: &failures)
+
+        // 9b. StatusBarCoordinator: separate NSStatusItems, reorder, hide one, hide both, restore
+        let coordinator = StatusBarCoordinator()
+        defer { coordinator.cleanup() }
+        coordinator.reconcile(state: controller.uiState, force: true)
+        expect(coordinator.activeOrder == [.codex, .ag], "coordinator initial order [codex, ag]", failures: &failures)
+        let cxBtn = coordinator.button(for: .codex)
+        let agBtn = coordinator.button(for: .ag)
+        expect(cxBtn != nil && agBtn != nil && cxBtn !== agBtn, "two distinct NSStatusItem buttons", failures: &failures)
+        expect(cxBtn?.accessibilityLabel() == "BleedBar Codex" && agBtn?.accessibilityLabel() == "BleedBar Antigravity", "distinct button accessibility labels", failures: &failures)
+        expect(coordinator.fallbackButton == nil, "no fallback button when providers enabled", failures: &failures)
 
         controller.moveProvider(.ag, delta: -1)
-        let reordered = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
-        expect(reordered?.segments.first?.provider == .ag && reordered?.segments.last?.provider == .codex, "reorder reflected in renderer", failures: &failures)
+        coordinator.reconcile(state: controller.uiState, force: false)
+        expect(coordinator.activeOrder == [.ag, .codex], "coordinator reflects reorder [ag, codex]", failures: &failures)
         controller.moveProvider(.ag, delta: 1)
 
-        let w2 = r2?.width ?? 0
         controller.setProviderEnabled(.codex, enabled: false)
-        let r1 = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
-        let w1 = r1?.width ?? 0
+        coordinator.reconcile(state: controller.uiState, force: false)
+        expect(coordinator.activeOrder == [.ag] && coordinator.button(for: .codex) == nil && coordinator.button(for: .ag) != nil, "hiding codex leaves only ag item", failures: &failures)
+
         controller.setProviderEnabled(.ag, enabled: false)
-        let r0 = renderer.renderIfNeeded(state: controller.uiState, appearance: darkAppearance, force: false)
-        let w0 = r0?.width ?? 0
-        expect(w2 > w1 && w1 > 0 && w0 > 0, "status bar widths adapt (\(w2), \(w1), \(w0))", failures: &failures)
+        coordinator.reconcile(state: controller.uiState, force: false)
+        expect(coordinator.activeOrder.isEmpty && coordinator.fallbackButton != nil, "hiding both shows fallback item", failures: &failures)
 
         controller.setProviderEnabled(.codex, enabled: true)
         controller.setProviderEnabled(.ag, enabled: true)
+        coordinator.reconcile(state: controller.uiState, force: false)
+        expect(coordinator.activeOrder == [.codex, .ag] && coordinator.fallbackButton == nil, "re-enabling both restores two items", failures: &failures)
+
         let vc = PopoverViewController(controller: controller)
         _ = vc.view
         vc.show(provider: .codex, settings: false, state: controller.uiState)
-        expect(vc.preferredContentSize.height > 100, "detail popover sized", failures: &failures)
+        expect(vc.preferredContentSize.height > 100, "codex detail popover sized", failures: &failures)
+        vc.show(provider: .ag, settings: false, state: controller.uiState)
+        expect(vc.preferredContentSize.height > 100, "ag detail popover sized", failures: &failures)
         vc.show(provider: .ag, settings: true, state: controller.uiState)
         expect(vc.preferredContentSize.height > 180, "settings popover sized", failures: &failures)
 
-        // 9b. Appearance redraw-loop guard, Settings stability & tick cadence regression checks
+        // 9c. Appearance redraw-loop guard, Settings stability & tick cadence regression checks
         let guardChecker = AppearanceChangeGuard()
         let loopRenderer = StatusBarRenderer()
         let baseState = controller.uiState
         for _ in 0..<50 {
             if guardChecker.shouldRedraw(isDark: true) {
-                _ = loopRenderer.renderIfNeeded(state: baseState, appearance: darkAppearance, force: false)
+                _ = loopRenderer.renderProviderIfNeeded(provider: .codex, state: baseState, appearance: darkAppearance, force: false)
             }
         }
         expect(guardChecker.notificationsSeen == 50 && guardChecker.redrawsTriggered == 1 && loopRenderer.renderCount == 1, "50 same-appearance notifications render once", failures: &failures)
         for _ in 0..<10 {
             if guardChecker.shouldRedraw(isDark: false) {
-                _ = loopRenderer.renderIfNeeded(state: baseState, appearance: lightAppearance, force: false)
+                _ = loopRenderer.renderProviderIfNeeded(provider: .codex, state: baseState, appearance: lightAppearance, force: false)
             }
         }
         expect(guardChecker.redrawsTriggered == 2 && loopRenderer.renderCount == 2, "light toggle renders once", failures: &failures)
         if guardChecker.shouldRedraw(isDark: true) {
-            _ = loopRenderer.renderIfNeeded(state: baseState, appearance: darkAppearance, force: false)
+            _ = loopRenderer.renderProviderIfNeeded(provider: .codex, state: baseState, appearance: darkAppearance, force: false)
         }
         expect(guardChecker.redrawsTriggered == 3 && loopRenderer.renderCount == 3, "dark toggle renders once", failures: &failures)
 

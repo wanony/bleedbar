@@ -33,13 +33,14 @@ enum PreviewRenderer {
         let controller = QuotaController(store: store, historyStore: histStore)
         let now: Int64 = Int64(Date().timeIntervalSince1970)
 
+        let codexReset = now + 410400
         let codexSnap = ProviderSnapshot(
             provider: .codex,
             fetched_at: now - 14,
             status: .fresh,
             windows: [
                 QuotaWindow(kind: .short5h, label: "5h", duration_mins: 300, remaining_bps: 6800, reset_epoch: now + 9120),
-                QuotaWindow(kind: .weekly, label: "weekly", duration_mins: 10080, remaining_bps: 7400, reset_epoch: now + 410400),
+                QuotaWindow(kind: .weekly, label: "weekly", duration_mins: 10080, remaining_bps: 7400, reset_epoch: codexReset),
             ],
             ordinary_usage_allowed: true,
             limit_reached: false,
@@ -59,8 +60,25 @@ enum PreviewRenderer {
             reason: ""
         )
 
-        // Synthetic weekly curve purely for chart preview.
-        let syntheticSeries: [(Int64, UInt32)] = [
+        // Synthetic weekly curves purely for preview screenshots.
+        let syntheticCodexSeries: [(Int64, UInt32)] = [
+            (now - 172800, 9400),
+            (now - 129600, 8900),
+            (now - 86400, 8400),
+            (now - 14400, 7700),
+            (now - 7200, 7550),
+            (now - 3600, 7480),
+            (now - 14, 7400),
+        ]
+        for (ts, bps) in syntheticCodexSeries {
+            histStore.record(snapshot: ProviderSnapshot(
+                provider: .codex, fetched_at: ts, status: .fresh,
+                windows: [QuotaWindow(kind: .weekly, label: "weekly", duration_mins: 10080, remaining_bps: bps, reset_epoch: codexReset)],
+                ordinary_usage_allowed: true, limit_reached: false, reason: ""
+            ))
+        }
+
+        let syntheticAgSeries: [(Int64, UInt32)] = [
             (now - 172800, 9600),
             (now - 129600, 8800),
             (now - 86400, 7400),
@@ -69,7 +87,7 @@ enum PreviewRenderer {
             (now - 3600, 4850),
             (now - 18, 4600),
         ]
-        for (ts, bps) in syntheticSeries {
+        for (ts, bps) in syntheticAgSeries {
             histStore.record(snapshot: ProviderSnapshot(
                 provider: .ag, fetched_at: ts, status: .fresh,
                 windows: [QuotaWindow(kind: .weekly, label: "weekly", duration_mins: 10080, remaining_bps: bps, reset_epoch: agReset)],
@@ -79,15 +97,19 @@ enum PreviewRenderer {
 
         let codexEval = BloodBridge.shared.evaluateDisplay(snapshot: codexSnap, config: prefs.providers[0], now: now)
         let agEval = BloodBridge.shared.evaluateDisplay(snapshot: agSnap, config: prefs.providers[1], now: now)
-        let agForecast = BloodBridge.shared.evaluateWeeklyPace(
-            history: histStore.history(for: .ag),
-            now: now,
-            currentResetEpoch: agReset,
-            currentRemainingBps: 4600
-        )
-
         var forecasts: [ProviderId: WeeklyPaceForecast] = [:]
-        if let f = agForecast { forecasts[.ag] = f }
+        if let f = BloodBridge.shared.evaluateWeeklyPace(
+            history: histStore.history(for: .codex), now: now,
+            currentResetEpoch: codexReset, currentRemainingBps: 7400
+        ) {
+            forecasts[.codex] = f
+        }
+        if let f = BloodBridge.shared.evaluateWeeklyPace(
+            history: histStore.history(for: .ag), now: now,
+            currentResetEpoch: agReset, currentRemainingBps: 4600
+        ) {
+            forecasts[.ag] = f
+        }
 
         let state = UIStateSnapshot(
             preferences: prefs,
@@ -101,16 +123,21 @@ enum PreviewRenderer {
         let darkApp = NSAppearance(named: .darkAqua) ?? .currentDrawing()
         let lightApp = NSAppearance(named: .aqua) ?? .currentDrawing()
 
-        let renderer = StatusBarRenderer()
-        guard let darkBar = renderer.renderIfNeeded(state: state, appearance: darkApp, force: true),
-              let lightBar = renderer.renderIfNeeded(state: state, appearance: lightApp, force: true)
+        let cxRenderer = StatusBarRenderer()
+        let agRenderer = StatusBarRenderer()
+        guard let darkCx = cxRenderer.renderProviderIfNeeded(provider: .codex, state: state, appearance: darkApp, force: true),
+              let darkAg = agRenderer.renderProviderIfNeeded(provider: .ag, state: state, appearance: darkApp, force: true),
+              let lightCx = cxRenderer.renderProviderIfNeeded(provider: .codex, state: state, appearance: lightApp, force: true),
+              let lightAg = agRenderer.renderProviderIfNeeded(provider: .ag, state: state, appearance: lightApp, force: true)
         else {
             print("PREVIEW_ERROR: status bar render failed")
             return 1
         }
 
-        // 1. Dark/Light menu bar strip comparison.
-        let stripW = max(darkBar.width, lightBar.width) + 120
+        // 1. Dark/Light menu bar showing two separate NSStatusItem click targets.
+        let itemGap: CGFloat = 10
+        let stripRowW = max(darkCx.width + itemGap + darkAg.width, lightCx.width + itemGap + lightAg.width)
+        let stripW = stripRowW + 188
         let stripH: CGFloat = 112
         let stripRep = makeCanvas(width: stripW, height: stripH) {
             NSColor(srgbRed: 0.11, green: 0.12, blue: 0.15, alpha: 1.0).setFill()
@@ -119,54 +146,70 @@ enum PreviewRenderer {
             NSRect(x: 0, y: 0, width: stripW, height: stripH / 2).fill()
 
             let lblFont = NSFont.systemFont(ofSize: 10, weight: .medium)
-            "Dark menu bar".draw(
+            "Dark menu bar (2 items)".draw(
                 at: NSPoint(x: 16, y: stripH * 0.75 - 6),
                 withAttributes: [.font: lblFont, .foregroundColor: NSColor(white: 1.0, alpha: 0.65)]
             )
-            "Light menu bar".draw(
+            "Light menu bar (2 items)".draw(
                 at: NSPoint(x: 16, y: stripH * 0.25 - 6),
                 withAttributes: [.font: lblFont, .foregroundColor: NSColor(white: 0.0, alpha: 0.55)]
             )
 
-            let barPillDark = NSRect(x: stripW - darkBar.width - 20, y: stripH * 0.75 - 12, width: darkBar.width + 8, height: 24)
-            NSColor(white: 1.0, alpha: 0.09).setFill()
-            NSBezierPath(roundedRect: barPillDark, xRadius: 5, yRadius: 5).fill()
-            darkBar.image.draw(in: NSRect(x: barPillDark.minX + 4, y: barPillDark.minY + 1, width: darkBar.width, height: 22))
+            let darkAgX = stripW - darkAg.width - 20
+            let darkCxX = darkAgX - itemGap - darkCx.width
+            for (item, x, yBase, fill) in [
+                (darkCx, darkCxX, stripH * 0.75 - 12, NSColor(white: 1.0, alpha: 0.10)),
+                (darkAg, darkAgX, stripH * 0.75 - 12, NSColor(white: 1.0, alpha: 0.10)),
+            ] {
+                let pill = NSRect(x: x - 4, y: yBase, width: item.width + 8, height: 24)
+                fill.setFill()
+                NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
+                item.image.draw(in: NSRect(x: x, y: yBase + 1, width: item.width, height: 22))
+            }
 
-            let barPillLight = NSRect(x: stripW - lightBar.width - 20, y: stripH * 0.25 - 12, width: lightBar.width + 8, height: 24)
-            NSColor(white: 0.0, alpha: 0.06).setFill()
-            NSBezierPath(roundedRect: barPillLight, xRadius: 5, yRadius: 5).fill()
-            lightBar.image.draw(in: NSRect(x: barPillLight.minX + 4, y: barPillLight.minY + 1, width: lightBar.width, height: 22))
+            let lightAgX = stripW - lightAg.width - 20
+            let lightCxX = lightAgX - itemGap - lightCx.width
+            for (item, x, yBase, fill) in [
+                (lightCx, lightCxX, stripH * 0.25 - 12, NSColor(white: 0.0, alpha: 0.06)),
+                (lightAg, lightAgX, stripH * 0.25 - 12, NSColor(white: 0.0, alpha: 0.06)),
+            ] {
+                let pill = NSRect(x: x - 4, y: yBase, width: item.width + 8, height: 24)
+                fill.setFill()
+                NSBezierPath(roundedRect: pill, xRadius: 5, yRadius: 5).fill()
+                item.image.draw(in: NSRect(x: x, y: yBase + 1, width: item.width, height: 22))
+            }
         }
         writePNG(stripRep, to: outDir.appendingPathComponent("menubar-strip.png"))
 
-        // 2. Real popover snapshots (Detail + Settings) in Dark appearance.
-        let detailVC = PopoverViewController(controller: controller)
-        let detailView = detailVC.view
-        detailView.appearance = darkApp
-        detailVC.show(provider: .ag, settings: false, state: state)
-        let detailSize = detailVC.preferredContentSize
-        detailView.frame = NSRect(origin: .zero, size: detailSize)
-        detailView.layoutSubtreeIfNeeded()
-        let detailRep = captureView(detailView, size: detailSize, appearance: darkApp, backdrop: NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: 1.0))
-        writePNG(detailRep, to: outDir.appendingPathComponent("popover-detail.png"))
+        // 2. Separate Codex popup and separate Antigravity popup.
+        let codexVC = PopoverViewController(controller: controller)
+        let codexView = codexVC.view
+        codexView.appearance = darkApp
+        codexVC.show(provider: .codex, settings: false, state: state)
+        let codexSize = codexVC.preferredContentSize
+        codexView.frame = NSRect(origin: .zero, size: codexSize)
+        codexView.layoutSubtreeIfNeeded()
+        let codexRep = captureView(codexView, size: codexSize, appearance: darkApp, backdrop: NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: 1.0))
+        writePNG(codexRep, to: outDir.appendingPathComponent("popup-codex.png"))
 
-        let settingsVC = PopoverViewController(controller: controller)
-        let settingsView = settingsVC.view
-        settingsView.appearance = darkApp
-        settingsVC.show(provider: .codex, settings: true, state: state)
-        let settingsSize = settingsVC.preferredContentSize
-        settingsView.frame = NSRect(origin: .zero, size: settingsSize)
-        settingsView.layoutSubtreeIfNeeded()
-        let settingsRep = captureView(settingsView, size: settingsSize, appearance: darkApp, backdrop: NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: 1.0))
+        let agVC = PopoverViewController(controller: controller)
+        let agView = agVC.view
+        agView.appearance = darkApp
+        agVC.show(provider: .ag, settings: false, state: state)
+        let agSize = agVC.preferredContentSize
+        agView.frame = NSRect(origin: .zero, size: agSize)
+        agView.layoutSubtreeIfNeeded()
+        let agRep = captureView(agView, size: agSize, appearance: darkApp, backdrop: NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: 1.0))
+        writePNG(agRep, to: outDir.appendingPathComponent("popup-antigravity.png"))
 
-        // 3. Combined showcase PNG.
+        // 3. Combined review sheet: menu bar with separate items + both separate popups.
         let pad: CGFloat = 24
-        let gap: CGFloat = 20
-        let popoversW = detailSize.width + gap + settingsSize.width
+        let gap: CGFloat = 22
+        let labelBand: CGFloat = 18
+        let popoversW = codexSize.width + gap + agSize.width
         let showcaseW = max(stripW + pad * 2, popoversW + pad * 2)
-        let popoversH = max(detailSize.height, settingsSize.height)
-        let showcaseH = pad + stripH + gap + popoversH + pad + 26
+        let popoversH = max(codexSize.height, agSize.height)
+        let showcaseH = pad + stripH + gap + labelBand + popoversH + pad + 26
 
         let showcase = makeCanvas(width: showcaseW, height: showcaseH) {
             NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 1.0).setFill()
@@ -174,8 +217,8 @@ enum PreviewRenderer {
 
             let tagFont = NSFont.systemFont(ofSize: 10.5, weight: .medium)
             let caption = fallbackLogos
-                ? "BleedBar preview · synthetic demo data · built-in fallback marks"
-                : "BleedBar local preview · synthetic demo data · preserved local brand logos"
+                ? "BleedBar separate provider popups · synthetic demo data · built-in fallback marks"
+                : "BleedBar separate provider popups · synthetic demo data · preserved local brand logos"
             caption.draw(
                 at: NSPoint(x: pad, y: 10),
                 withAttributes: [.font: tagFont, .foregroundColor: NSColor(white: 1.0, alpha: 0.45)]
@@ -194,10 +237,18 @@ enum PreviewRenderer {
             stripBorder.stroke()
 
             let popStartX = (showcaseW - popoversW) * 0.5
-            let detailRect = NSRect(x: popStartX, y: stripY - gap - detailSize.height, width: detailSize.width, height: detailSize.height)
-            let settingsRect = NSRect(x: detailRect.maxX + gap, y: stripY - gap - settingsSize.height, width: settingsSize.width, height: settingsSize.height)
+            let topPopY = stripY - gap - labelBand
+            let codexRect = NSRect(x: popStartX, y: topPopY - codexSize.height, width: codexSize.width, height: codexSize.height)
+            let agRect = NSRect(x: codexRect.maxX + gap, y: topPopY - agSize.height, width: agSize.width, height: agSize.height)
 
-            for (rep, r) in [(detailRep, detailRect), (settingsRep, settingsRect)] {
+            let hdrAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: NSColor(white: 1.0, alpha: 0.7),
+            ]
+            "Clicking Codex opens:".draw(at: NSPoint(x: codexRect.minX + 4, y: topPopY + 4), withAttributes: hdrAttrs)
+            "Clicking Antigravity opens:".draw(at: NSPoint(x: agRect.minX + 4, y: topPopY + 4), withAttributes: hdrAttrs)
+
+            for (rep, r) in [(codexRep, codexRect), (agRep, agRect)] {
                 NSGraphicsContext.saveGraphicsState()
                 NSBezierPath(roundedRect: r, xRadius: 12, yRadius: 12).addClip()
                 drawRep(rep, in: r)
@@ -208,7 +259,7 @@ enum PreviewRenderer {
                 border.stroke()
             }
         }
-        writePNG(showcase, to: outDir.appendingPathComponent("bleedbar-preview.png"))
+        writePNG(showcase, to: outDir.appendingPathComponent("bleedbar-separate-popups.png"))
         print("PREVIEW_RENDER: OK dir=\(outDir.lastPathComponent) fallback_logos=\(fallbackLogos)")
         return 0
     }
@@ -226,7 +277,6 @@ enum PreviewRenderer {
         NSGraphicsContext.saveGraphicsState()
         if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
             NSGraphicsContext.current = ctx
-            // NSGraphicsContext(bitmapImageRep:) already maps logical `rep.size` to backing pixels.
             ctx.imageInterpolation = .high
             body()
             ctx.flushGraphics()
@@ -254,7 +304,6 @@ enum PreviewRenderer {
         appearance.performAsCurrentDrawingAppearance {
             view.cacheDisplay(in: view.bounds, to: rep)
         }
-        // Composite backdrop behind translucent NSVisualEffectView output.
         return makeCanvas(width: size.width, height: size.height) {
             backdrop.setFill()
             NSRect(origin: .zero, size: size).fill()
