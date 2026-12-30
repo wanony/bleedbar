@@ -414,7 +414,7 @@
     <a class="brand" href="#top">
       <span class="brand-mark" aria-hidden="true">&gt;_</span>
       <span>BleedBar</span>
-      <span class="badge">v0.1.2 experimental</span>
+      <span class="badge">v0.1.3 experimental</span>
     </a>
     <nav class="nav-links" aria-label="Primary">
       <a href="#install">Install</a>
@@ -438,7 +438,7 @@
     </p>
 
     <div class="actions">
-      <a class="btn btn-primary" href="https://github.com/wanony/bleedbar/releases/tag/v0.1.2">Download v0.1.2</a>
+      <a class="btn btn-primary" href="https://github.com/wanony/bleedbar/releases/tag/v0.1.3">Download v0.1.3</a>
       <a class="btn" href="https://github.com/wanony/bleedbar">View source on GitHub</a>
       <a class="btn" href="#build">Build from source</a>
     </div>
@@ -451,9 +451,9 @@
     <figure>
       <img
         src="./screenshots/bleedbar-preview.png"
-        width="1560"
-        height="1272"
-        alt="BleedBar preview showing dark and light macOS menu bar items, the Antigravity quota detail popover with a weekly pace chart, and the Settings panel, rendered with synthetic demo data and built-in monochrome fallback marks."
+        width="1564"
+        height="1252"
+        alt="BleedBar preview showing dark and light macOS menu bar strips with separate Codex and Antigravity status items, alongside each provider's dedicated quota detail popup and weekly pace chart, rendered with synthetic demo data and built-in monochrome fallback marks."
       >
       <figcaption>
         <strong>Synthetic demo data &amp; built-in fallback marks.</strong>
@@ -474,7 +474,7 @@
         <h3>Homebrew</h3>
         <pre><code>brew install --cask wanony/tap/bleedbar</code></pre>
         <p style="margin-top:0.7rem;">
-          Publishes from <code>wanony/tap</code> and installs the <code>996 KB</code> <code>v0.1.2</code> app bundle for Apple Silicon (<code>arm64</code>), macOS 15+ (Sequoia).
+          Publishes from <code>wanony/tap</code> and installs the <code>1,012 KB</code> <code>v0.1.3</code> app bundle for Apple Silicon (<code>arm64</code>), macOS 15+ (Sequoia).
         </p>
       </div>
       <div class="panel">
@@ -488,7 +488,7 @@
     </div>
 
     <div class="callout" role="note">
-      <strong>Gatekeeper note:</strong> <code>v0.1.2</code> releases are <strong>ad-hoc signed</strong> (not Apple-notarized). If macOS blocks the first launch, open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or build locally from source. Do not disable Gatekeeper globally.
+      <strong>Gatekeeper note:</strong> <code>v0.1.3</code> releases are <strong>ad-hoc signed</strong> (not Apple-notarized). If macOS blocks the first launch, open <strong>System Settings → Privacy &amp; Security → Open Anyway</strong>, or build locally from source. Do not disable Gatekeeper globally.
     </div>
   </section>
 
@@ -501,11 +501,11 @@
     <div class="grid-3">
       <div class="panel">
         <h3>Compact menu bar</h3>
-        <p>Shows each provider icon, lowest remaining quota window, and a live UTC reset countdown side by side. Status bar draws into a cached 2× Retina <code>NSImage</code> with zero child views on <code>NSStatusBarButton</code>.</p>
+        <p>Each enabled provider gets its own compact <code>NSStatusItem</code> showing icon, lowest remaining quota window, and live UTC reset countdown side by side, drawn into a cached 2× Retina <code>NSImage</code> with zero child views on <code>NSStatusBarButton</code>.</p>
       </div>
       <div class="panel">
         <h3>Configurable views</h3>
-        <p>Click a provider for exact short and weekly windows with local reset times. Reorder or hide/re-add providers, switch <code>Compact</code> / <code>Both</code> / <code>Custom</code> fields, and set refresh to <code>1m</code>, <code>2m</code>, or <code>5m</code>.</p>
+        <p>Click Codex or Antigravity directly to open that provider's own exact short and weekly windows with local reset times. Open Settings from either popover to reorder or hide/re-add providers, switch <code>Compact</code> / <code>Both</code> / <code>Custom</code> fields, and set refresh to <code>1m</code>, <code>2m</code>, or <code>5m</code>.</p>
       </div>
       <div class="panel">
         <h3>Opt-in weekly pace chart</h3>
@@ -528,13 +528,13 @@
     <h2>Measured footprint</h2>
     <p class="section-intro">
       Measured locally on macOS 27.3, Apple Silicon (<code>arm64</code>). Performance timings below are from the
-      <code>v0.1.0</code> baseline (<code>880 KB</code>). The current <code>v0.1.2</code> bundle is <strong><code>996 KB</code></strong>
-      with the weekly pace chart and local brand-logo discovery. <code>CodexBar.app</code> numbers are from an earlier idle observation on the same Mac.
+      <code>v0.1.0</code> baseline (<code>880 KB</code>). The current <code>v0.1.3</code> bundle is <strong><code>1,012 KB</code></strong>
+      with separate per-provider status items, the weekly pace chart, and local brand-logo discovery. <code>CodexBar.app</code> numbers are from an earlier idle observation on the same Mac.
     </p>
 
     <div class="table-wrap" tabindex="0" role="region" aria-label="Measured footprint comparison table">
       <table>
-        <caption>BleedBar v0.1.0 baseline (with v0.1.2 bundle size noted) compared against an earlier idle CodexBar observation</caption>
+        <caption>BleedBar v0.1.0 baseline (with v0.1.3 bundle size noted) compared against an earlier idle CodexBar observation</caption>
         <thead>
           <tr>
             <th scope="col">Metric</th>
@@ -545,7 +545,7 @@
         <tbody>
           <tr>
             <th scope="row">App bundle disk size</th>
-            <td class="num highlight">880 KB <span style="color:var(--muted);font-weight:400;">(v0.1.2: 996 KB)</span></td>
+            <td class="num highlight">880 KB <span style="color:var(--muted);font-weight:400;">(v0.1.3: 1,012 KB)</span></td>
             <td class="num">205 MB (210,348 KB)</td>
           </tr>
           <tr>
@@ -628,7 +628,7 @@ blood check &amp;&amp; blood test &amp;&amp; blood lint
     <p class="footnotes">
       <code>--probe-redacted</code> and <code>--verify-live-compare</code> print schema/validation status and window durations only, never personal quota percentages or account IDs.
       <code>--render-preview &lt;dir&gt; [--fallback-logos]</code> uses synthetic demo data only.
-      To package a release archive with <code>codesign</code>, <code>otool -L</code>, and binary-string checks: <code>./scripts/package_release.sh 0.1.2</code>.
+      To package a release archive with <code>codesign</code>, <code>otool -L</code>, and binary-string checks: <code>./scripts/package_release.sh 0.1.3</code>.
     </p>
   </section>
 
@@ -652,7 +652,7 @@ blood check &amp;&amp; blood test &amp;&amp; blood lint
     <span>BleedBar · unofficial macOS utility by <a href="https://portfolio.wanony.dev/">wanony</a></span>
     <div class="foot-links">
       <a href="https://github.com/wanony/bleedbar">GitHub</a>
-      <a href="https://github.com/wanony/bleedbar/releases/tag/v0.1.2">Release v0.1.2</a>
+      <a href="https://github.com/wanony/bleedbar/releases/tag/v0.1.3">Release v0.1.3</a>
       <a href="https://github.com/wanony/bleedbar/blob/main/LICENSE">MIT License</a>
       <a href="https://portfolio.wanony.dev/">Portfolio</a>
     </div>

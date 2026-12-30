@@ -1,16 +1,16 @@
 # BleedBar
 
-**Experimental `v0.1.2`** — a tiny, fast, native macOS menu bar quota monitor for **Codex** and **Antigravity (AG)** only.
+**Experimental `v0.1.3`** — a tiny, fast, native macOS menu bar quota monitor for **Codex** and **Antigravity (AG)** only.
 
 **Project page:** [wanony.github.io/bleedbar](https://wanony.github.io/bleedbar/)
 
 - No Electron, no WebView, no background helper daemons, no telemetry, no credential extraction.
 - Strictly **Codex** and **Antigravity Gemini** (`3p-*` buckets are ignored; no Claude/Anthropic support).
-- Default compact menu bar: provider icon + lowest remaining window + live UTC reset countdown, side by side.
-- Click a provider to reveal exact short/weekly windows and local reset times, reorder or remove/re-add providers, switch `Compact` / `Both` / `Custom` fields, choose local custom avatars or optional local T3 chibi sprites, and adjust refresh interval (`1m` / `2m` / `5m`).
+- Default compact menu bar: separate native status item per enabled provider (icon + lowest remaining window + live UTC reset countdown), side by side.
+- Click Codex to open Codex's own usage/reset detail popover, or click Antigravity to open Antigravity's detail popover. Open Settings from either popover to reorder or remove/re-add providers, switch `Compact` / `Both` / `Custom` fields, choose local custom avatars or optional local T3 chibi sprites, and adjust refresh interval (`1m` / `2m` / `5m`).
 - **Opt-in weekly pace chart** (off by default; enable in Settings): records bounded local weekly remaining snapshots (`~/Library/Application Support/BleedBar/history.json`, capped at 512 samples/provider, segmented by reset timestamp, zero account identity or telemetry). Draws observed points with a linear even-pace guide and only shows a dashed exhaustion projection when at least **4 contiguous samples** span **≥30 minutes** (after any >6h gap or reset) with **≥0.5%** observed decline. Otherwise shows *"Collecting usage history"* or *"No measurable weekly burn."* Projections are rough estimates at recent pace — not task-level or token-causal forecasts.
 
-![BleedBar preview (synthetic demo data, built-in fallback marks)](docs/screenshots/bleedbar-preview.png)
+![BleedBar preview showing separate Codex and Antigravity menu bar items and popups (synthetic demo data, built-in fallback marks)](docs/screenshots/bleedbar-preview.png)
 
 *Preview rendered directly from BleedBar's AppKit views using synthetic demo quota values and built-in monochrome fallback marks (no personal quota data or third-party trademarks are committed to this repository).*
 
@@ -22,7 +22,7 @@ Apple Silicon (`arm64`), macOS 15+ (Sequoia):
 brew install --cask wanony/tap/bleedbar
 ```
 
-> **Gatekeeper note:** `v0.1.2` releases are **ad-hoc signed** (not Apple-notarized). If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway**, or build locally from source below. Do not disable Gatekeeper globally.
+> **Gatekeeper note:** `v0.1.3` releases are **ad-hoc signed** (not Apple-notarized). If macOS blocks the first launch, open **System Settings → Privacy & Security → Open Anyway**, or build locally from source below. Do not disable Gatekeeper globally.
 
 ## Requirements
 
@@ -56,11 +56,11 @@ Separately, **Image…** imports any user-selected local image into `~/Library/A
 
 ## Measured Footprint (macOS 27.3, arm64)
 
-Measured locally on the same Mac. `BleedBar.app` performance numbers below are from the `v0.1.0` baseline (`880 KB`; `v0.1.2` bundle is **`996 KB`** with weekly pace chart and local brand-logo discovery). `CodexBar.app` numbers are from an earlier idle observation on the same machine (`CodexBar.app` was not running during the final BleedBar re-run).
+Measured locally on the same Mac. `BleedBar.app` performance numbers below are from the `v0.1.0` baseline (`880 KB`; `v0.1.3` bundle is **`1,012 KB`** with separate per-provider status items, weekly pace chart, and local brand-logo discovery). `CodexBar.app` numbers are from an earlier idle observation on the same machine (`CodexBar.app` was not running during the final BleedBar re-run).
 
 | Metric | BleedBar (`v0.1.0` baseline) | CodexBar (`/Applications`) |
 |---|---:|---:|
-| App bundle disk size | **880 KB** (`v0.1.2`: 996 KB) | 205 MB (210,348 KB) |
+| App bundle disk size | **880 KB** (`v0.1.3`: 1,012 KB) | 205 MB (210,348 KB) |
 | Cold launch to menu bar ready (median of 3) | **92.8 ms** (88.6–111.9 ms) | not measured |
 | Cold launch to first live render (median of 3) | **2,400.9 ms** (2,313–2,595 ms)* | not measured |
 | Physical footprint (`footprint`) | **14 MB** | 103 MB |
@@ -87,7 +87,7 @@ blood check && blood test && blood lint
 To package a release archive with `codesign`, `otool -L`, and binary-string privacy checks:
 
 ```sh
-./scripts/package_release.sh 0.1.2
+./scripts/package_release.sh 0.1.3
 ```
 
 ## Privacy
