@@ -2,6 +2,8 @@
 
 **Experimental `v0.1.2`** — a tiny, fast, native macOS menu bar quota monitor for **Codex** and **Antigravity (AG)** only.
 
+**Project page:** [wanony.github.io/bleedbar](https://wanony.github.io/bleedbar/)
+
 - No Electron, no WebView, no background helper daemons, no telemetry, no credential extraction.
 - Strictly **Codex** and **Antigravity Gemini** (`3p-*` buckets are ignored; no Claude/Anthropic support).
 - Default compact menu bar: provider icon + lowest remaining window + live UTC reset countdown, side by side.
